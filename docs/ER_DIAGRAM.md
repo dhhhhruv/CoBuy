@@ -59,6 +59,7 @@ erDiagram
         char(36) user_id FK "RESTRICT on delete"
         varchar company_name
         varchar contact_email UK
+        varchar upi_id "nullable UPI VPA kitchens pay"
         point warehouse_coord "SRID 4326 (Spatial Index)"
     }
 
@@ -84,6 +85,7 @@ erDiagram
         varchar status "ACTIVE | FULFILLED | EXPIRED | CANCELLED"
         decimal current_qty "DECIMAL(10,2) Running Sum"
         decimal target_moq "DECIMAL(10,2) Frozen Snapshot"
+        decimal unit_price "DECIMAL(10,2) Frozen Snapshot"
         timestamp expiration_time
     }
 
@@ -93,8 +95,13 @@ erDiagram
         char(36) restaurant_id FK "RESTRICT, UK with pool_id"
         decimal requested_qty "DECIMAL(10,2) > 0"
         decimal pledged_amount "DECIMAL(10,2) = qty * price"
-        varchar payment_status "PENDING | PAID"
+        varchar payment_status "PENDING | SUBMITTED | PAID"
+        varchar payment_reference "nullable UPI UTR submitted by kitchen"
+        varchar delivery_status "PENDING | DISPATCHED | RECEIVED"
         timestamp created_at
+        timestamp paid_at "nullable, set on PAID"
+        timestamp dispatched_at "nullable, set on DISPATCHED"
+        timestamp received_at "nullable, set on RECEIVED"
     }
 ```
 
@@ -121,7 +128,7 @@ erDiagram
 3. **3NF & BCNF:** Every determinant is a superkey:
    - In `PRODUCTS`, generic product attributes (`name`, `unit_of_measure`) are separated from supplier pricing.
    - In `SUPPLIER_CATALOGUE`, pricing and MOQ depend strictly on the candidate key `(supplier_id, product_id)`.
-   - In `BUYING_POOLS`, `target_moq` is a deliberate immutable snapshot (denormalized historical log) to protect against retroactive price changes.
+   - In `BUYING_POOLS`, `target_moq` and `unit_price` are deliberate immutable snapshots (denormalized historical log) so a pool's target and per-unit price cannot be rewritten by later catalogue edits.
 
 ---
 

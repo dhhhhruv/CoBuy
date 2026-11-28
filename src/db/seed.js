@@ -102,7 +102,7 @@ async function seedRestaurant({ id, ownerId, name, location, wallet, address }) 
   return id;
 }
 
-async function seedSupplier({ id, userId, name, email, location }) {
+async function seedSupplier({ id, userId, name, email, upiId, location }) {
   const existing = await prisma.suppliers.findUnique({ where: { supplier_id: id } });
 
   if (existing) {
@@ -111,13 +111,14 @@ async function seedSupplier({ id, userId, name, email, location }) {
       SET user_id = ${userId},
           company_name = ${name},
           contact_email = ${email},
+          upi_id = ${upiId},
           warehouse_coord = ST_GeomFromText(${point(location)}, 4326)
       WHERE supplier_id = ${id}
     `;
   } else {
     await prisma.$executeRaw`
-      INSERT INTO suppliers (supplier_id, user_id, company_name, contact_email, warehouse_coord)
-      VALUES (${id}, ${userId}, ${name}, ${email}, ST_GeomFromText(${point(location)}, 4326))
+      INSERT INTO suppliers (supplier_id, user_id, company_name, contact_email, upi_id, warehouse_coord)
+      VALUES (${id}, ${userId}, ${name}, ${email}, ${upiId}, ST_GeomFromText(${point(location)}, 4326))
     `;
   }
   return id;
@@ -176,7 +177,7 @@ async function seedOffer({ supplierId, productId, price, moq }) {
   return created.catalogue_id;
 }
 
-async function seedPool({ id, catalogueId, location, targetMoq, daysLeft }) {
+async function seedPool({ id, catalogueId, location, targetMoq, unitPrice, daysLeft }) {
   const existing = await prisma.buying_pools.findUnique({ where: { pool_id: id } });
 
   // Compute expiry in Node, not MySQL DATE_ADD(NOW(), ...): the DB session may
@@ -190,13 +191,14 @@ async function seedPool({ id, catalogueId, location, targetMoq, daysLeft }) {
       SET catalogue_id = ${catalogueId},
           geographic_zone = ST_GeomFromText(${point(location)}, 4326),
           target_moq = ${targetMoq},
+          unit_price = ${unitPrice},
           expiration_time = FROM_UNIXTIME(${expiresAtEpoch})
       WHERE pool_id = ${id}
     `;
   } else {
     await prisma.$executeRaw`
-      INSERT INTO buying_pools (pool_id, catalogue_id, geographic_zone, status, current_qty, target_moq, expiration_time)
-      VALUES (${id}, ${catalogueId}, ST_GeomFromText(${point(location)}, 4326), 'ACTIVE', 0.00, ${targetMoq},
+      INSERT INTO buying_pools (pool_id, catalogue_id, geographic_zone, status, current_qty, target_moq, unit_price, expiration_time)
+      VALUES (${id}, ${catalogueId}, ST_GeomFromText(${point(location)}, 4326), 'ACTIVE', 0.00, ${targetMoq}, ${unitPrice},
               FROM_UNIXTIME(${expiresAtEpoch}))
     `;
   }
@@ -319,6 +321,7 @@ async function runSeed() {
     userId: IDS.supplierFreshUser,
     name: 'Fresh Foods',
     email: 'demo.freshfoods@cobuy.demo',
+    upiId: 'freshfoods@okicici',
     location: POINTS.domlur
   });
   await seedSupplier({
@@ -326,6 +329,7 @@ async function runSeed() {
     userId: IDS.supplierGreenUser,
     name: 'Green Basket',
     email: 'demo.greenbasket@cobuy.demo',
+    upiId: 'greenbasket@okhdfcbank',
     location: POINTS.indiranagar
   });
 
@@ -344,6 +348,7 @@ async function runSeed() {
     catalogueId: freshTomatoes,
     location: POINTS.koramangala,
     targetMoq: 500.0,
+    unitPrice: 20.0,
     daysLeft: 7
   });
   await seedPool({
@@ -351,6 +356,7 @@ async function runSeed() {
     catalogueId: freshOnions,
     location: POINTS.domlur,
     targetMoq: 300.0,
+    unitPrice: 30.0,
     daysLeft: 5
   });
   await seedPool({
@@ -358,6 +364,7 @@ async function runSeed() {
     catalogueId: greenTomatoes,
     location: POINTS.indiranagar,
     targetMoq: 400.0,
+    unitPrice: 22.0,
     daysLeft: 10
   });
   await seedPool({
@@ -365,6 +372,7 @@ async function runSeed() {
     catalogueId: greenOil,
     location: POINTS.koramangala,
     targetMoq: 200.0,
+    unitPrice: 140.0,
     daysLeft: 2
   });
 

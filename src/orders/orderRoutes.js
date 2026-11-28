@@ -10,7 +10,9 @@ const {
   placeOrder,
   getMyOrders,
   getPoolOrders,
-  updatePaymentStatus
+  createPaymentIntent,
+  updatePaymentStatus,
+  updateDeliveryStatus
 } = require('./orderController');
 
 const router = express.Router();
@@ -27,7 +29,13 @@ router.get('/my-orders', authenticate, requireRole(['restaurant_owner']), getMyO
 // GET /api/orders/pool/:poolId — View all orders in a pool
 router.get('/pool/:poolId', authenticate, getPoolOrders);
 
-// PATCH /api/orders/:id/payment — Update payment status (PENDING -> PAID)
+// POST /api/orders/:id/payment-intent — UPI payee details + app deep links
+router.post('/:id/payment-intent', authenticate, requireRole(['restaurant_owner']), createPaymentIntent);
+
+// PATCH /api/orders/:id/payment — PENDING -> SUBMITTED (kitchen) -> PAID (supplier)
 router.patch('/:id/payment', authenticate, updatePaymentStatus);
+
+// PATCH /api/orders/:id/delivery — Supplier dispatches, kitchen confirms receipt
+router.patch('/:id/delivery', authenticate, updateDeliveryStatus);
 
 module.exports = router;

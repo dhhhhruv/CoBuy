@@ -17,7 +17,7 @@ cluster it can deliver to.
 | `ACTIVE` | Collecting contributions before `expiration_time` | Yes |
 | `FULFILLED` | `current_qty >= target_moq`; MOQ unlocked | No |
 | `EXPIRED` | Deadline passed while still `ACTIVE` | No |
-| `CANCELLED` | Withdrawn before fulfilment (reserved state) | No |
+| `CANCELLED` | Withdrawn by the supplier before fulfilment (`POST /api/pools/:id/cancel`) | No |
 
 The database enforces the domain with
 `CHECK (status IN ('ACTIVE','FULFILLED','EXPIRED','CANCELLED'))`.
@@ -31,13 +31,38 @@ The database enforces the domain with
           │ expiration_time passed
           ├────────────────────────────────► EXPIRED
           │
-          │ supplier withdrawal (reserved)
+          │ POST /api/pools/:id/cancel (supplier)
           └────────────────────────────────► CANCELLED
 ```
 
 `FULFILLED`, `EXPIRED` and `CANCELLED` are terminal. An order can only cause
 `ACTIVE -> FULFILLED`; it can never reopen a closed pool. Illegal transitions
 raise `409 INVALID_STATUS_TRANSITION`.
+
+## 3a. Payment blocks dispatch
+
+A fulfilled pool only means the supplier's minimum was reached. Each micro-order
+still has to be paid:
+
+1. `POST /api/orders/:id/payment-intent` returns the supplier's VPA, the exact
+   pledged amount and UPI app deep links (kitchen only).
+2. The kitchen pays in its UPI app and submits the UTR with
+   `PATCH /api/orders/:id/payment { paymentStatus: "SUBMITTED", paymentReference }`.
+3. The supplier checks the credit and marks the order `PAID`.
+4. `PENDING -> DISPATCHED` is refused with `409 PAYMENT_REQUIRED` until the
+   order is `PAID`, so goods never leave against an unpaid pledge.
+
+A pool that never fulfils stays unpaid by construction: `SUBMITTED` and `PAID`
+both require `FULFILLED`.
+
+## 3b. Delivery is order-level, not pool-level
+
+`FULFILLED` proves the MOQ was collected, not that goods arrived. After
+fulfilment, each `micro_orders` row moves through `PENDING -> DISPATCHED ->
+RECEIVED` via `PATCH /api/orders/:id/delivery`: only the supplier can dispatch,
+only the kitchen can confirm receipt, and `RECEIVED` is terminal. Deaths of a
+pool (`EXPIRED`, `CANCELLED`) leave delivery `PENDING`; nothing can be paid or
+dispatched from a pool that never fulfilled.
 
 ## 4. Expiry policy (Decision 7)
 

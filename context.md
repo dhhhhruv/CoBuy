@@ -184,10 +184,11 @@ Each micro-order maintains its own payment status.
 For example:
 Restaurant	Pledged amount	Payment status
 Kitchen A	₹4,000	PAID
-Kitchen B	₹3,000	PAID
+Kitchen B	₹3,000	SUBMITTED
 Kitchen C	₹3,000	PENDING
 The platform can track which restaurants have paid and which have not.
-The schema records pledged amounts and payment statuses, but a full payment gateway, refund workflow, and supplier payout process would require additional implementation beyond the eight tables currently shown.
+Payment unlocks only after the pool reaches its MOQ. The kitchen opens a UPI payment sheet (supplier VPA, exact amount, deep links into Google Pay/PhonePe/Paytm or the system UPI chooser), pays in its own app, and submits the UTR reference. The order becomes SUBMITTED; the supplier verifies the credit and marks it PAID, which stamps paid_at. An unpaid order cannot be dispatched (409 PAYMENT_REQUIRED).
+The schema records the payment reference and state transitions but does not process money: a gateway, webhook verification, refund workflow and supplier payouts would require additional implementation beyond the tables shown.
 
 4. Technology stack
 Your proposed technology stack is:
@@ -384,8 +385,11 @@ pool_id	UUID	FK, NOT NULL
 restaurant_id	UUID	FK, NOT NULL
 requested_qty	DECIMAL	NOT NULL
 pledged_amount	DECIMAL	NOT NULL
-payment_status	VARCHAR	NOT NULL
+payment_status	VARCHAR	NOT NULL (PENDING, SUBMITTED, PAID)
+payment_reference	VARCHAR	NULL (UPI UTR submitted by the kitchen)
+delivery_status	VARCHAR	NOT NULL (PENDING, DISPATCHED, RECEIVED)
 created_at	TIMESTAMP	NOT NULL
+paid_at / dispatched_at / received_at	TIMESTAMP	NULL (tracking milestones)
 Purpose
 Stores individual restaurant contributions to buying pools.
 For example:
@@ -599,6 +603,9 @@ The restaurant submits a micro-order.
 The system records the requested quantity and updates the pool's current quantity.
 The system compares the aggregated quantity with the target MOQ.
 If the target is reached, the pool can be marked as fulfilled.
+Once the pool is fulfilled, each kitchen pays the supplier's UPI ID and submits the UTR reference; the supplier verifies it and the micro-order moves PENDING -> SUBMITTED -> PAID.
+Only then can the supplier mark that micro-order as dispatched, and the kitchen confirms receipt.
+Delivery status is recorded per micro-order (PENDING, DISPATCHED, RECEIVED) with a timestamp per step, which drives the kitchen's order-tracking timeline.
 Why do we need both Level 0 and Level 1?
 Level 0 explains what enters and leaves the system.
 Level 1 explains how the system processes that information internally.
@@ -695,8 +702,8 @@ Transactions and appropriate locking or atomic updates help ensure that both con
 5. Does reaching the MOQ automatically mean the supplier has accepted the order?
 No.
 Reaching the MOQ means the pool has collected enough quantity to satisfy the target.
-It does not automatically prove that the supplier has received, accepted, or dispatched the order.
-A production implementation would need additional order-submission and supplier-confirmation states.
+The platform therefore models payment and a minimal delivery state on each micro-order: once the pool is FULFILLED the kitchen pays by UPI and submits a reference, the supplier verifies it (PAID), then the supplier marks the order DISPATCHED and the kitchen marks it RECEIVED.
+That proves payment, dispatch and receipt, but it is not a logistics tracker: driver GPS, live delivery routes and partial shipments are out of scope.
 6. Does the current schema handle refunds?
 Not explicitly.
 payment_status can represent payment states, but a complete refund system would benefit from a separate payment transaction or refund table.
@@ -713,7 +720,7 @@ CoBuy solves this by allowing nearby kitchens, particularly those within a 5 km 
 The platform has two main business participants: restaurant owners and suppliers. Restaurant owners register their kitchens, provide location information, discover nearby buying pools, and place micro-orders. Suppliers register their companies, list products, and specify wholesale prices and minimum order quantities.
 The database consists of eight tables: USERS, USER_ROLES, RESTAURANTS, SUPPLIERS, PRODUCTS, SUPPLIER_CATALOGUE, BUYING_POOLS, and MICRO_ORDERS.
 USERS stores account information, while USER_ROLES maintains the roles assigned to each user. RESTAURANTS stores kitchen details and references the user who owns each restaurant. SUPPLIERS stores supplier information, and PRODUCTS stores general product details.
-SUPPLIER_CATALOGUE connects suppliers and products through a many-to-many relationship. It also stores supplier-specific prices and minimum order quantities. BUYING_POOLS stores the collective purchasing pools associated with catalogue offers, including their geographical zones, target quantities, current quantities, statuses, and expiration times. MICRO_ORDERS records the individual contributions made by restaurants to those pools.
+SUPPLIER_CATALOGUE connects suppliers and products through a many-to-many relationship. It also stores supplier-specific prices and minimum order quantities. BUYING_POOLS stores the collective purchasing pools associated with catalogue offers, including their geographical zones, target quantities, current quantities, statuses, and expiration times. MICRO_ORDERS records the individual contributions made by restaurants to those pools, including each order's payment status and delivery status.
 The database uses primary keys to uniquely identify records and foreign keys to establish relationships between tables. Composite keys and unique constraints prevent duplicate records where necessary.
 The database was designed using normalization principles, progressing from an unnormalized structure through 1NF, 2NF, 3NF, BCNF, and 4NF considerations. The purpose is to reduce redundancy, maintain data integrity, and organize information into appropriate relations.
 The system's Data Flow Diagram consists of a Level 0 representation, where CoBuy is shown as one central process interacting with kitchen owners and suppliers, and a Level 1 representation, which divides the platform into Authentication and Profile Management, Catalogue Management, Pool Discovery, and the Aggregation Engine.
@@ -742,7 +749,7 @@ Understand the difference between database structure and data movement.
 
 Constraints and transactions
 Know why we use primary keys, foreign keys, unique constraints, check constraints, and transactions.
-One final thing: Don't claim that every feature is fully implemented just because it appears in the proposed design. In particular, your current eight tables do not explicitly model payment transactions, supplier order confirmation, delivery tracking, or refunds. If asked, explain those as possible extensions rather than inventing functionality.
+One final thing: Don't claim that every feature is fully implemented just because it appears in the proposed design. In particular, the current tables record payment and delivery states but do not model payment transactions, notifications, or refunds. If asked, explain those as possible extensions rather than inventing functionality.
 The most important thing to understand about CoBuy is that it is not merely a collection of eight database tables. Every table exists to support one part of the same business process:
 A supplier offers a product → kitchens discover a suitable pool → restaurants contribute micro-orders → CoBuy aggregates the quantities → the collective order reaches the supplier's MOQ.
 If you can explain that process and justify the database design supporting it, you understand the project rather than merely remembering its diagram.

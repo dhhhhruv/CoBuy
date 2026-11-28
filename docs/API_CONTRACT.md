@@ -49,8 +49,37 @@ Every JSON response adheres to a predictable envelope:
 | `403 Forbidden` | Forbidden | User lacks the required role (`restaurant_owner` or `supplier`) |
 | `404 Not Found` | Not found | Requested pool, user, or order does not exist |
 | `409 Conflict` | State conflict | Duplicate registration, or kitchen already ordered in this pool |
+| `429 Too Many Requests` | Rate limited | Too many authentication attempts from one client (see below) |
 | `500 Server Error` | Internal error | Uncaught server exception or database connectivity drop |
 | `503 Service Unavail`| Unavailable | Database ping failed on `/health` check |
+
+### Rate Limiting (authentication endpoints)
+
+Credential endpoints are rate limited per client IP. Once a limit is hit the endpoint returns
+`429 Too Many Requests` with `error.code = "RATE_LIMITED"` and the counter resets when the window ends.
+
+| Endpoint | Limit |
+|---|---|
+| `POST /api/users/login` | 10 attempts per 15 minutes |
+| `POST /api/users/register` | 10 accounts per hour |
+| `POST /api/users/oauth/token` | 10 attempts per 15 minutes |
+| `POST /api/users/refresh` | 60 refreshes per 15 minutes |
+
+Each endpoint counts separately, so exhausting sign-in attempts does not block registration or refresh.
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "RATE_LIMITED",
+    "message": "Too many sign-in attempts. Try again in 15 minutes."
+  },
+  "timestamp": "2026-11-20T18:00:00.000Z"
+}
+```
+
+The limits are keyed on the client IP. When the API runs behind a reverse proxy or load balancer,
+set `TRUST_PROXY=1` so the real client address is used instead of the proxy's.
 
 ---
 
@@ -266,6 +295,32 @@ Every JSON response adheres to a predictable envelope:
 - **Owner:** Dhruv (Database & Auth)
 - **Auth:** None (Public)
 - **Description:** OAuth2 callback receiving `code` and `state`, performing token exchange and JIT user provisioning.
+- **Query Parameters:** `code` (required), `state` (required).
+
+`state` must be a value issued by `GET /api/users/oauth/authorize` in this deployment. It is
+HMAC-signed by the server and valid for 10 minutes; the role used for provisioning is taken from
+the signed state, never from the callback query.
+
+#### Error: `401 Unauthorized` (state rejected)
+Returned before the authorization code is exchanged when `state` is missing, forged, tampered with or expired.
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "INVALID_OAUTH_STATE",
+    "message": "OAuth state is missing, invalid or expired. Start sign-in again."
+  },
+  "timestamp": "2026-11-20T18:00:00.000Z"
+}
+```
+
+#### Other exchange errors
+| Status | Code | When |
+|---|---|---|
+| `401` | `OAUTH_EXCHANGE_REJECTED` | Google rejected the authorization code |
+| `403` | `OAUTH_EMAIL_NOT_VERIFIED` | Provider did not vouch for the email address |
+| `503` | `OAUTH_NOT_CONFIGURED` | Google client id/secret are not set |
 
 ---
 
@@ -284,6 +339,11 @@ Every JSON response adheres to a predictable envelope:
 
 #### Response: `200 OK`
 Returns `{ token, accessToken, refreshToken, tokenType, expiresIn, user }`.
+
+#### Errors
+- `401 INVALID_OAUTH_STATE` when a `state` is supplied but was not issued by this server (or has expired).
+- `401 OAUTH_EXCHANGE_REJECTED`, `403 OAUTH_EMAIL_NOT_VERIFIED`, `503 OAUTH_NOT_CONFIGURED` as above.
+- `429 RATE_LIMITED` after 10 attempts in 15 minutes from one client.
 
 ---
 
@@ -334,9 +394,10 @@ forged codes are rejected (`401 OAUTH_EXCHANGE_REJECTED`). If the Google client 
 ### `POST /api/products` · `PATCH /api/products/:id` · `DELETE /api/products/:id`
 - **Owner:** Shaaz (Aggregation Engine)
 - **Auth:** Required (`supplier`)
-- **Description:** Supplies the writable side of the shared PRODUCTS catalogue. Creating a product that already exists by `(product_name, unit_of_measure)` returns `200` with the existing row. Deletion is refused with `409 PRODUCT_IN_USE` while any catalogue offer references it.
+- **Description:** Supplies the writable side of the shared PRODUCTS catalogue. Creating a product that already exists by `(product_name, unit_of_measure)` returns `200` with the existing row. Product names are global: a name already used with a different unit returns `409 PRODUCT_NAME_TAKEN`, so the catalogue cannot split into near-duplicates such as "Tomato" and "Tomatoes". PATCH applies the same name check. Deletion is refused with `409 PRODUCT_IN_USE` while any catalogue offer references it.
 - **Body (POST):** `{ "productName": "Tomatoes", "unitOfMeasure": "kg", "category": "Produce" }`
 - **Body (PATCH):** any of `productName`, `unitOfMeasure`, `category`.
+- **Length limits (both POST and PATCH):** `productName` ≤ 100, `unitOfMeasure` ≤ 20, `category` ≤ 50 characters. Exceeding a column width returns `400 VALIDATION_ERROR`; the API never lets MySQL truncation surface as a 500.
 
 ---
 
@@ -381,7 +442,7 @@ forged codes are rejected (`401 OAUTH_EXCHANGE_REJECTED`). If the Google client 
 ### `PATCH /api/catalogue/:id`
 - **Auth:** Required (`supplier`, owner of the offer)
 - **Body:** any of `pricePerUnit`, `minOrderQty`.
-- **Note:** existing pools keep their `target_moq` snapshot; editing an offer never rewrites a pool already in flight.
+- **Note:** existing pools keep their `target_moq` and `unit_price` snapshots; editing an offer never rewrites a pool already in flight.
 
 ### `DELETE /api/catalogue/:id`
 - **Auth:** Required (`supplier`, owner of the offer)
@@ -434,14 +495,16 @@ forged codes are rejected (`401 OAUTH_EXCHANGE_REJECTED`). If the Google client 
 
 ### `GET /api/pools/nearby`
 - **Auth:** Optional
-- **Description:** Contract alias for `/api/pools/discover`. Accepts `lat`/`lng` (normalised to `latitude`/`longitude`) plus optional `radius` (metres, default `5000`) and `status` (default `ACTIVE`).
+- **Description:** Contract alias for `/api/pools/discover`. Accepts `lat`/`lng` (normalised to `latitude`/`longitude`) plus optional `radius` (metres, default `5000`) and `status` (default `ACTIVE`). The same aliases work directly on `GET /api/pools`.
+- **Validation:** `radius` must be between `500` and `50000` metres (`400 INVALID_RADIUS`); `status` must be one of `ACTIVE`, `FULFILLED`, `EXPIRED`, `CANCELLED` (`400 INVALID_STATUS`). A `0` or negative radius is rejected rather than silently defaulted.
+- **`isEligible`** reflects the 5 km *pledge* rule, not the browsing radius: a kitchen may browse 10 km but can only pledge within 5 km.
 
 ---
 
 ### `POST /api/pools`
 - **Owner:** Shaaz (Aggregation Engine)
 - **Auth:** Required (`supplier`)
-- **Description:** Opens a buying pool from one of the supplier's own catalogue offers. `target_moq` is snapshotted from `min_order_qty`; `current_qty` starts at `0`; `status` starts `ACTIVE`.
+- **Description:** Opens a buying pool from one of the supplier's own catalogue offers. `target_moq` and `unit_price` are snapshotted from `min_order_qty` and `price_per_unit`; `current_qty` starts at `0`; `status` starts `ACTIVE`. Later catalogue edits never change a pool already in flight.
 
 #### Request Body:
 ```json
@@ -485,8 +548,18 @@ forged codes are rejected (`401 OAUTH_EXCHANGE_REJECTED`). If the Google client 
 
 ### `GET /api/pools/:id`
 - **Auth:** Optional
-- **Description:** Full pool detail: product, supplier, price, `targetMoq`, `currentQty`, `progressPercentage`, `expirationTime`, plus every micro-order (`orders`) and `participantCount`.
-- **Error:** `404 POOL_NOT_FOUND`.
+- **Query Parameters:** `lat`+`lng` / `latitude`+`longitude` (optional viewer position, returns `distanceMeters` and `isEligible` for the 5 km rule).
+- **Description:** Full pool detail: product, supplier, price, `targetMoq`, `currentQty`, `progressPercentage`, `expirationTime`, `participantCount`, and `orders`.
+- **Order visibility:** `orders` is populated only for the pool's supplier or a kitchen that has pledged into this pool. Anonymous callers and non-participating kitchens get `orders: []` with the aggregate progress intact, so pool ids cannot be used to enumerate other businesses.
+- **Error:** `404 POOL_NOT_FOUND`, `400 INVALID_COORDINATES`.
+
+---
+
+### `POST /api/pools/:id/cancel`
+- **Auth:** Required (`supplier`, owner of the pool's offer)
+- **Description:** Withdraws an `ACTIVE` pool before it fulfils. The pool moves to `CANCELLED`, which is terminal: no further pledges, payments or transitions.
+- **Response: `200 OK`** — the updated pool object (`poolId`, `status: "CANCELLED"`, product, supplier, price, quantities).
+- **Errors:** `403 FORBIDDEN` (not your pool), `404 POOL_NOT_FOUND`, `409 INVALID_POOL_STATUS` (the pool is already `FULFILLED`, `EXPIRED` or `CANCELLED`).
 
 ---
 
@@ -501,6 +574,7 @@ forged codes are rejected (`401 OAUTH_EXCHANGE_REJECTED`). If the Google client 
   - Calculates `pledged_amount = requested_qty * price_per_unit`.
   - Sets `payment_status = 'PENDING'`.
   - Automatically flips `buying_pools.status` from `ACTIVE` to `FULFILLED` if `current_qty >= target_moq`.
+  - `requestedQty` must be > 0 (`400 INVALID_QUANTITY`) and carry at most 2 decimal places, matching `DECIMAL(10,2)`; the value is rounded once so `current_qty` can never drift from `SUM(requested_qty)`.
 
 #### Request Body:
 ```json
@@ -560,6 +634,111 @@ Codes: `INVALID_QUANTITY`, `POOL_EXPIRED`, `CLUSTER_PROXIMITY_EXCEEDED`.
 
 ---
 
+### `GET /api/orders/pool/:poolId`
+- **Auth:** Required.
+- **Description:** The micro-order list for one pool (kitchen names, quantities, payment and delivery state), used by the supplier's pool view.
+- **Authorization:** the pool's supplier, or a kitchen that has pledged into that pool. A `restaurant_owner` who never joined receives `403 FORBIDDEN`.
+
+---
+
+### `POST /api/orders/:id/payment-intent`
+- **Auth:** Required — only the kitchen that owns the order (`403 FORBIDDEN` otherwise).
+- **Body:** none.
+- **Rule:** The pool must be `FULFILLED` (`409 POOL_NOT_FULFILLED`) and the order not already `PAID` (`409 ALREADY_PAID`). The supplier must have a UPI ID on its profile (`409 SUPPLIER_UPI_MISSING`).
+- **Description:** Returns the payee and a ready-to-open UPI link for the order's exact pledged amount. The browser never composes the payee: the server builds it from `suppliers.upi_id`.
+
+```json
+{
+  "success": true,
+  "data": {
+    "orderId": "f1111111-...",
+    "amount": 3000,
+    "currency": "INR",
+    "payeeName": "Fresh Foods",
+    "payeeVpa": "freshfoods@okicici",
+    "note": "CoBuy Tomatoes",
+    "transactionRef": "COBUYF111111111",
+    "upiUri": "upi://pay?pa=freshfoods%40okicici&pn=Fresh+Foods&am=3000.00&cu=INR&tn=CoBuy+Tomatoes&tr=COBUYF111111111",
+    "apps": [
+      { "id": "gpay", "label": "Google Pay", "uri": "tez://upi/pay?..." },
+      { "id": "phonepe", "label": "PhonePe", "uri": "phonepe://pay?..." },
+      { "id": "paytm", "label": "Paytm", "uri": "paytmmp://pay?..." },
+      { "id": "any", "label": "Another UPI app", "uri": "upi://pay?..." }
+    ],
+    "currentStatus": "PENDING",
+    "paymentReference": null
+  }
+}
+```
+
+---
+
+### `PATCH /api/orders/:id/payment`
+- **Auth:** Required — the kitchen that owns the order or the supplier that owns the pool.
+- **Body:** `{ "paymentStatus": "SUBMITTED", "paymentReference": "412345678901" }` (accepted values: `PENDING`, `SUBMITTED`, `PAID`).
+- **Rule:** `SUBMITTED` and `PAID` may only be recorded once the pool is `FULFILLED`. While the pool is `ACTIVE`, `EXPIRED` or `CANCELLED`, no money changes hands, so a pool that dies never needs a refund.
+- **Actor rules:**
+  - `SUBMITTED` — kitchen only, and `paymentReference` is required (6–40 letters, digits or dashes; stored uppercase). This is the kitchen declaring “I paid in my UPI app”.
+  - `PAID` — records `paid_at`; normally the supplier after checking the credit, or either party for a cash/bank settlement.
+  - `PENDING` — supplier only; clears `paid_at` and `payment_reference` when a UTR never credited.
+
+#### Error: `409 Conflict` (dispatch before payment)
+`PATCH /api/orders/:id/delivery { "deliveryStatus": "DISPATCHED" }` returns this until the order is `PAID`:
+```json
+{
+  "success": false,
+  "error": {
+    "code": "PAYMENT_REQUIRED",
+    "message": "This order is PENDING. A kitchen must be paid up before its goods are dispatched."
+  }
+}
+```
+
+#### Error: `400 Bad Request` (bad reference)
+Code: `INVALID_PAYMENT_REFERENCE` (missing or malformed UTR on `SUBMITTED`).
+
+#### Error: `409 Conflict` (Pool not fulfilled)
+```json
+{
+  "success": false,
+  "error": {
+    "code": "POOL_NOT_FULFILLED",
+    "message": "Payment can only be recorded once the pool is FULFILLED (this pool is ACTIVE)"
+  }
+}
+```
+
+#### Error: `400 Bad Request`
+Code: `INVALID_PAYMENT_STATUS` (value other than `PENDING` / `PAID`).
+
+---
+
+### `PATCH /api/orders/:id/delivery`
+- **Auth:** Required.
+- **Body:** `{ "deliveryStatus": "DISPATCHED" }` (accepted values: `PENDING`, `DISPATCHED`, `RECEIVED`).
+- **Rule:** Delivery is recorded only after the pool is `FULFILLED`, and it follows one direction:
+  - `PENDING -> DISPATCHED`: the pool's supplier only.
+  - `DISPATCHED -> RECEIVED`: the kitchen that placed the order only.
+  - `RECEIVED` is terminal. Repeating the current status is an idempotent `200`.
+- **Description:** `FULFILLED` proves the MOQ was collected, not that goods arrived; this endpoint closes that gap without a logistics module.
+
+#### Error: `409 Conflict` (wrong order or transition)
+```json
+{
+  "success": false,
+  "error": {
+    "code": "INVALID_DELIVERY_TRANSITION",
+    "message": "Invalid delivery transition: PENDING -> RECEIVED"
+  }
+}
+```
+Codes: `INVALID_POOL_STATUS` (pool not `FULFILLED`), `INVALID_DELIVERY_TRANSITION`, `PAYMENT_REQUIRED` (dispatch of an unpaid order), `403 FORBIDDEN` (wrong actor).
+
+#### Error: `400 Bad Request`
+Code: `INVALID_DELIVERY_STATUS` (value outside the three states).
+
+---
+
 ## 7. Roadmap Endpoints (Subsequent Days)
 
 | Method | Endpoint | Owner | Description | Status |
@@ -581,7 +760,11 @@ Codes: `INVALID_QUANTITY`, `POOL_EXPIRED`, `CLUSTER_PROXIMITY_EXCEEDED`.
 | `POST` | `/api/pools` | Shaaz | Open a new buying pool for a catalogue offer | Implemented |
 | `GET` | `/api/pools` | Shaaz | List pools with filters | Implemented |
 | `GET` | `/api/pools/:id` | Shaaz | Pool detail with its micro-orders | Implemented |
+| `POST` | `/api/pools/:id/cancel` | Shaaz | Supplier withdraws an ACTIVE pool | Implemented |
 | `GET` | `/api/pools/nearby` | Dhruv | Contract alias for 5 km discovery | Implemented |
 | `GET` | `/api/orders/my-orders` | Dhruv | Restaurant's micro-order history | Implemented |
-| `PATCH`| `/api/orders/:id/payment`| Dhruv | Update payment status (`PENDING` $\rightarrow$ `PAID`) | Implemented |
+| `POST` | `/api/orders/:id/payment-intent` | Dhruv | UPI payee details and app deep links for one order | Implemented |
+| `PATCH`| `/api/orders/:id/payment`| Dhruv | Payment state (`PENDING` $\rightarrow$ `SUBMITTED` $\rightarrow$ `PAID`) | Implemented |
+| `PATCH`| `/api/orders/:id/delivery`| Dhruv | Supplier dispatch (PAID only), kitchen receipt confirmation | Implemented |
+| `POST` | `/api/users/oauth/handoff` | Dhruv | Redeem the one-time code from a browser Google sign-in | Implemented |
 

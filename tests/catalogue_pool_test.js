@@ -72,6 +72,25 @@ async function run() {
     });
     assert(product.productName === productName, 'Supplier can create a base product');
 
+    // Product names are global: a case-insensitive match must not fork the catalogue.
+    const sameNameSameUnit = await request(baseUrl, 'POST', '/api/products', {
+      productName: productName.toLowerCase(),
+      unitOfMeasure: 'kg'
+    }, supplier.token);
+    assert(
+      sameNameSameUnit.status === 200 && sameNameSameUnit.body.data.productId === product.productId,
+      'Same name + unit reuses the existing product definition'
+    );
+
+    const sameNameOtherUnit = await request(baseUrl, 'POST', '/api/products', {
+      productName,
+      unitOfMeasure: 'crate'
+    }, supplier.token);
+    assert(
+      sameNameOtherUnit.status === 409 && sameNameOtherUnit.body.error.code === 'PRODUCT_NAME_TAKEN',
+      'Same product name with a different unit is refused (HTTP 409)'
+    );
+
     const forbiddenProduct = await request(baseUrl, 'POST', '/api/products', {
       productName: `Forbidden ${ts}`,
       unitOfMeasure: 'kg'
@@ -134,9 +153,10 @@ async function run() {
     });
     poolId = pool.poolId;
     assert(pool.targetMoq === 500, 'Pool target_moq is snapshotted from the offer MOQ');
+    assert(pool.pricePerUnit === 21.5, 'Pool unit price is snapshotted from the current offer price');
     assert(pool.currentQty === 0 && pool.status === 'ACTIVE', 'New pool starts ACTIVE at 0 quantity');
 
-    const detail = await request(baseUrl, 'GET', `/api/pools/${poolId}`);
+    const detail = await request(baseUrl, 'GET', `/api/pools/${poolId}`, null, supplier.token);
     assert(detail.status === 200, 'GET /api/pools/:id returns the pool');
     assert(detail.body.data.poolId === poolId, 'Pool detail matches the created pool');
     assert(detail.body.data.orders.length === 0, 'New pool has no micro-orders');
@@ -161,14 +181,16 @@ async function run() {
     );
 
     // ------------------------------------------------------------------
-    console.log('--- 6. Target MOQ snapshot survives a catalogue edit (Ring 2) ---');
+    console.log('--- 6. Pool snapshots survive a catalogue edit (Ring 2) ---');
     const raiseMoq = await request(baseUrl, 'PATCH', `/api/catalogue/${offer.catalogueId}`, {
-      minOrderQty: 900
+      minOrderQty: 900,
+      pricePerUnit: 99
     }, supplier.token);
-    assert(raiseMoq.status === 200, 'Supplier can raise the catalogue MOQ');
+    assert(raiseMoq.status === 200, 'Supplier can raise the catalogue MOQ and price');
 
     const afterEdit = await request(baseUrl, 'GET', `/api/pools/${poolId}`);
     assert(afterEdit.body.data.targetMoq === 500, 'Existing pool keeps its 500 kg snapshot after the offer changes');
+    assert(afterEdit.body.data.pricePerUnit === 21.5, 'Existing pool keeps its Rs 21.50/kg snapshot after the offer price changes');
 
     const offerInUse = await request(baseUrl, 'DELETE', `/api/catalogue/${offer.catalogueId}`, null, supplier.token);
     assert(offerInUse.status === 409 && offerInUse.body.error.code === 'CATALOGUE_OFFER_IN_USE', 'Deleting an offer with pools is refused (HTTP 409)');
@@ -190,6 +212,36 @@ async function run() {
     assert(
       orderExpired.status === 409 && orderExpired.body.error.code === 'INVALID_POOL_STATUS',
       'Order against an expired pool is rejected as a state conflict (HTTP 409)'
+    );
+
+    // ------------------------------------------------------------------
+    console.log('--- 8. Supplier can cancel an ACTIVE pool ---');
+    const cancelPool = await createPool(baseUrl, supplier.token, {
+      catalogueId: offer.catalogueId,
+      latitude: KORAMANGALA.lat,
+      longitude: KORAMANGALA.lng,
+      durationDays: 7
+    });
+
+    const kitchenCancel = await request(baseUrl, 'POST', `/api/pools/${cancelPool.poolId}/cancel`, null, kitchen.token);
+    assert(kitchenCancel.status === 403, 'Kitchen cannot cancel a supplier pool (HTTP 403)');
+
+    const cancelled = await request(baseUrl, 'POST', `/api/pools/${cancelPool.poolId}/cancel`, null, supplier.token);
+    assert(cancelled.status === 200 && cancelled.body.data.status === 'CANCELLED', 'Supplier cancels an ACTIVE pool');
+
+    const cancelAgain = await request(baseUrl, 'POST', `/api/pools/${cancelPool.poolId}/cancel`, null, supplier.token);
+    assert(
+      cancelAgain.status === 409 && cancelAgain.body.error.code === 'INVALID_POOL_STATUS',
+      'Cancelling a non-ACTIVE pool is refused (HTTP 409)'
+    );
+
+    const orderCancelled = await request(baseUrl, 'POST', '/api/orders', {
+      poolId: cancelPool.poolId,
+      requestedQty: 10
+    }, kitchen.token);
+    assert(
+      orderCancelled.status === 409 && orderCancelled.body.error.code === 'INVALID_POOL_STATUS',
+      'Pledging into a CANCELLED pool is rejected (HTTP 409)'
     );
 
     console.log('\n🎉 DAYS 6-8 CATALOGUE & POOL TESTS PASSED 100%!');

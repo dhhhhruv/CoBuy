@@ -163,15 +163,17 @@ CoBuy/
 ## 8. Project Boundaries & Future Extension Points
 
 To maintain academic rigor and adhere to strict scope guidelines, the following are **intentionally not implemented**:
-- **Payment Gateway:** Pledged amounts and payments are tracked using `payment_status` (`PENDING`, `PAID`). Real payment gateways (e.g. Razorpay, Stripe) are out of scope.
-- **Refunds:** If a pool expires without meeting MOQ, the schema can mark it `EXPIRED`, but automatic financial reversals are not handled.
-- **Supplier Dispatch & Logistics:** Tracking driver GPS, dispatch confirmation, and physical fulfillment are out of scope.
-- **Supplier Payouts:** Disbursing pooled funds to supplier bank accounts is out of scope.
+- **Payment collection (no gateway):** Payment unlocks only once a pool is `FULFILLED`. The kitchen opens a UPI payment sheet (`tez://`, `phonepe://`, `paytmmp://` or `upi://` with the amount, supplier VPA and a transaction reference pre-filled), pays in its own UPI app, and submits the UTR. The order moves `PENDING → SUBMITTED → PAID`, and only the supplier can verify the credit. No card/UPI gateway, webhook or escrow account is integrated, so a settlement is recorded, not processed, by CoBuy.
+- **Refunds:** Payment is only accepted after a pool is `FULFILLED`, so a pool that dies never charges anyone; a transfer that fails or is reversed is handled between the two businesses, and the supplier can reopen an order as `PENDING`. Automated financial reversals are not implemented.
+- **Notifications:** No email, SMS or in-app alerts. Users see changes when they revisit the dashboard.
+- **Delivery Logistics:** Each order carries `delivery_status` (`PENDING`, `DISPATCHED`, `RECEIVED`) plus `dispatched_at`/`received_at`, set by the supplier and confirmed by the kitchen; **an order cannot be dispatched until it is `PAID`**. The kitchen sees a milestone timeline (pledged → pool filled → paid → dispatched → received). Driver GPS, live routes and partial shipments are out of scope.
+- **Supplier Payouts:** Disbursing pooled funds to supplier bank accounts is out of scope; UPI credits go straight to the supplier's VPA.
 
 ### How to Extend CoBuy in the Future:
 If you are picking up this project to build on top of it:
-- Add a `PAYMENT_TRANSACTIONS` table linking to `MICRO_ORDERS` to record gateway webhooks and refunds.
-- Add an `INVOICES` or `PURCHASE_ORDERS` table linking fulfilled `BUYING_POOLS` to suppliers for dispatch tracking.
+- Add a `PAYMENT_TRANSACTIONS` table linking to `MICRO_ORDERS` to replace the manual UTR verification with gateway webhooks, and to record refunds.
+- Replace the Leaflet/OpenStreetMap location picker with Google Maps by supplying an API key and swapping the tile/geocoder layer in `src/client/js/components/LocationPicker.js`.
+- Add an `INVOICES` or `PURCHASE_ORDERS` table linking fulfilled `BUYING_POOLS` to suppliers for invoicing and multi-batch dispatch tracking.
 
 ---
 
@@ -215,9 +217,9 @@ npm run db:reset
 
 # 5. Start the server (API + static frontend)
 npm start
-# API:      http://localhost:5000/api
-# Health:   http://localhost:5000/health
-# Frontend: http://localhost:5000/
+# API:      http://localhost:5055/api
+# Health:   http://localhost:5055/health
+# Frontend: http://localhost:5055/
 
 # 6. Run the test suites
 npm run test:all

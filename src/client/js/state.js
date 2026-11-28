@@ -33,6 +33,9 @@ class AppState {
     } else {
       localStorage.removeItem('cobuy_user');
       localStorage.removeItem('cobuy_token');
+      // Keep local state consistent with api.clearTokens(): a stale refresh
+      // token would otherwise outlive the session it belongs to.
+      localStorage.removeItem('cobuy_refresh_token');
     }
     this.notify();
   }

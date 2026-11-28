@@ -6,12 +6,15 @@
 
 import { api } from '../api/client.js';
 import { showToast, showError } from '../components/Toast.js';
+import { escapeFields } from '../utils/html.js';
 
 const money = (value) => Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const qty = (value) => Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 export async function renderCataloguePage() {
-  const [offers, products] = await Promise.all([api.getMyCatalogue(), api.getProducts()]);
+  const [rawOffers, rawProducts] = await Promise.all([api.getMyCatalogue(), api.getProducts()]);
+  const offers = rawOffers.map((offer) => escapeFields(offer, ['catalogueId', 'productName', 'unitOfMeasure', 'category']));
+  const products = rawProducts.map((product) => escapeFields(product, ['productId', 'productName', 'unitOfMeasure', 'category']));
   const offeredIds = new Set(offers.map((offer) => offer.productId));
   const availableProducts = products.filter((product) => !offeredIds.has(product.productId));
 
@@ -19,7 +22,7 @@ export async function renderCataloguePage() {
     <div class="container">
       <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 2rem; gap: 1rem;">
         <div>
-          <h1 style="font-size: 1.85rem; font-weight: 800;">Wholesale Catalogue</h1>
+          <h1 class="page-title">Wholesale Catalogue</h1>
           <p style="color: var(--text-2); margin-top: 0.25rem;">
             ${offers.length} active offer${offers.length === 1 ? '' : 's'} · prices and MOQs drive every pool you launch
           </p>

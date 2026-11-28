@@ -746,3 +746,197 @@ textarea.form-control {
 .mb-6 { margin-bottom: var(--gap-22); }
 
 .text-muted { color: var(--text-2); font-size: var(--text-13); }
+
+/* --------------------------------------------------------------------------
+   17. GOOGLE SIGN-IN
+   -------------------------------------------------------------------------- */
+.btn-google {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-8);
+  background: #ffffff;
+  color: #1f1f1f;
+  border: 1px solid var(--border);
+  font-weight: 600;
+  padding: 0.7rem 1rem;
+  border-radius: var(--radius-card);
+  cursor: pointer;
+  transition: box-shadow 0.12s, transform 0.12s;
+}
+.btn-google:hover { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
+.btn-google:disabled { opacity: 0.65; cursor: progress; }
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-8);
+  margin: 0 0 1.25rem;
+  font-size: 0.72rem;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  animation: cobuySpin 0.8s linear infinite;
+}
+@keyframes cobuySpin { to { transform: rotate(360deg); } }
+
+/* --------------------------------------------------------------------------
+   18. MAP LOCATION PICKER
+   -------------------------------------------------------------------------- */
+.location-picker {
+  margin-bottom: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 1rem;
+  background: var(--bg);
+}
+.location-picker__heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--gap-8);
+  margin-bottom: 0.6rem;
+  flex-wrap: wrap;
+}
+.location-picker__search {
+  display: flex;
+  gap: var(--gap-8);
+  margin-bottom: 0.5rem;
+}
+.location-picker__search .form-control { flex: 1; }
+.location-picker__results { display: grid; gap: 2px; margin-bottom: 0.5rem; }
+.location-picker__result {
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0.5rem 0.6rem;
+  font-size: 0.8rem;
+  color: var(--text);
+  cursor: pointer;
+}
+.location-picker__result:hover { background: var(--card); border-color: var(--border); }
+.location-picker__status { font-size: 0.78rem; color: var(--text-2); padding: 0.35rem 0; }
+.location-picker__map {
+  height: 260px;
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--border);
+  z-index: 0;
+}
+.location-picker__map .leaflet-container { height: 100%; width: 100%; }
+.location-picker__placeholder {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  text-align: center;
+  font-size: 0.82rem;
+  color: var(--text-2);
+}
+.location-picker__meta {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--gap-8);
+  margin-top: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--text-2);
+  flex-wrap: wrap;
+}
+.location-picker__meta a { color: var(--accent); }
+.location-picker__hint {
+  margin-top: 0.35rem;
+  font-size: 0.7rem;
+  color: var(--text-2);
+}
+.location-picker__hint a { color: inherit; text-decoration: underline; }
+
+/* --------------------------------------------------------------------------
+   19. ORDER TRACKING TIMELINE
+   -------------------------------------------------------------------------- */
+.order-track {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 0.25rem;
+}
+.order-track__step {
+  position: relative;
+  display: flex;
+  gap: 0.9rem;
+  padding: 0 0 1.1rem 0;
+}
+.order-track__step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 16px;
+  bottom: 0;
+  width: 2px;
+  background: var(--border);
+}
+.order-track__step--done:not(:last-child)::before { background: var(--accent); }
+.order-track__dot {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  background: var(--card);
+}
+.order-track__step--done .order-track__dot { background: var(--accent); border-color: var(--accent); }
+.order-track__step--current .order-track__dot {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.06);
+  animation: cobuyPulse 1.6s ease-in-out infinite;
+}
+@keyframes cobuyPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0.16); }
+  50%      { box-shadow: 0 0 0 6px rgba(0, 0, 0, 0); }
+}
+.order-track__label { font-weight: 700; font-size: 0.88rem; }
+.order-track__step--pending .order-track__label { color: var(--text-2); font-weight: 600; }
+.order-track__detail { font-size: 0.8rem; color: var(--text-2); margin-top: 0.1rem; }
+.order-track__time { font-size: 0.7rem; color: var(--text-2); margin-top: 0.15rem; }
+
+/* --------------------------------------------------------------------------
+   20. UPI PAYMENT SHEET
+   -------------------------------------------------------------------------- */
+.upi-apps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--gap-8);
+}
+.upi-app {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+  background: var(--card);
+  transition: border-color 0.12s, transform 0.12s;
+}
+.upi-app:hover { border-color: var(--accent); color: var(--accent); }

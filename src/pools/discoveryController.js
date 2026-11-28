@@ -8,19 +8,57 @@ const prisma = require('../db/prisma');
 const { validateCoordinates, formatPointWKT } = require('../utils/geoUtils');
 const lifecycle = require('./poolLifecycle');
 
+// A discovery radius must be a positive, bounded number. Treating 0 or a
+// negative value as "default" used to hide bad input; a 500 m floor keeps the
+// query meaningful and 50 km keeps it from becoming a full table scan.
+const MIN_RADIUS_METERS = 500;
+const MAX_RADIUS_METERS = 50000;
+const PLEDGE_RADIUS_METERS = 5000;
+
 /**
  * Discovers active buying pools within a specified radius (default 5,000 metres)
  * of a given restaurant location or coordinate pair.
  * Viva Note:
  * - Uses MySQL native ST_Distance_Sphere to compute spherical geodesic distance in metres.
- * - Filters for status = 'ACTIVE' and expiration_time > NOW().
+ * - Filters for the requested status; the expiration_time > NOW() filter applies
+ *   only to ACTIVE pools, so FULFILLED/EXPIRED pools stay visible after they close.
  * - Calculates progress percentage: (current_qty / target_moq) * 100.
  */
 async function discoverNearbyPools(req, res) {
-  const { restaurantId, latitude, longitude, radius = 5000, status = 'ACTIVE' } = req.query;
+  const { restaurantId, latitude, longitude, lat, lng, radius, status = 'ACTIVE' } = req.query;
 
-  const maxRadiusMeters = parseFloat(radius) || 5000.0;
+  // /api/pools and /api/pools/discover are also called with the contract's
+  // short aliases; normalise them here rather than only in the /nearby wrapper.
+  const queryLatitude = latitude !== undefined ? latitude : lat;
+  const queryLongitude = longitude !== undefined ? longitude : lng;
+
+  let maxRadiusMeters = PLEDGE_RADIUS_METERS;
+  if (radius !== undefined && String(radius).trim() !== '') {
+    const parsedRadius = Number(radius);
+    if (!Number.isFinite(parsedRadius) || parsedRadius < MIN_RADIUS_METERS || parsedRadius > MAX_RADIUS_METERS) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'INVALID_RADIUS',
+          message: `radius must be between ${MIN_RADIUS_METERS} and ${MAX_RADIUS_METERS} metres`
+        },
+        timestamp: new Date().toISOString()
+      });
+    }
+    maxRadiusMeters = parsedRadius;
+  }
+
   const targetStatus = typeof status === 'string' ? status.toUpperCase() : 'ACTIVE';
+  if (!lifecycle.POOL_STATUS_VALUES.includes(targetStatus)) {
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: 'INVALID_STATUS',
+        message: `status must be one of: ${lifecycle.POOL_STATUS_VALUES.join(', ')}`
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
 
   try {
     // Expiry policy (Decision 7): lazily close stale pools when reading them.
@@ -51,7 +89,7 @@ async function discoverNearbyPools(req, res) {
           s.supplier_id AS supplierId,
           s.company_name AS companyName,
           sc.catalogue_id AS catalogueId,
-          sc.price_per_unit AS pricePerUnit,
+          bp.unit_price AS pricePerUnit,
           sc.min_order_qty AS minOrderQty
         FROM buying_pools bp
         JOIN supplier_catalogue sc ON bp.catalogue_id = sc.catalogue_id
@@ -59,14 +97,14 @@ async function discoverNearbyPools(req, res) {
         JOIN suppliers s ON sc.supplier_id = s.supplier_id
         JOIN restaurants r ON r.restaurant_id = ${restaurantId}
         WHERE bp.status = ${targetStatus}
-          AND UNIX_TIMESTAMP(bp.expiration_time) > ${nowEpochSeconds}
+          AND (${targetStatus} <> 'ACTIVE' OR UNIX_TIMESTAMP(bp.expiration_time) > ${nowEpochSeconds})
           AND ST_Distance_Sphere(r.location_coord, bp.geographic_zone) <= ${maxRadiusMeters}
         ORDER BY distanceMeters ASC
       `;
     } 
     // Mode 2: Discovery based on arbitrary GPS coordinates
-    else if (latitude !== undefined && longitude !== undefined) {
-      const coordCheck = validateCoordinates(latitude, longitude);
+    else if (queryLatitude !== undefined && queryLongitude !== undefined) {
+      const coordCheck = validateCoordinates(queryLatitude, queryLongitude);
       if (!coordCheck.valid) {
         return res.status(400).json({
           success: false,
@@ -97,14 +135,14 @@ async function discoverNearbyPools(req, res) {
           s.supplier_id AS supplierId,
           s.company_name AS companyName,
           sc.catalogue_id AS catalogueId,
-          sc.price_per_unit AS pricePerUnit,
+          bp.unit_price AS pricePerUnit,
           sc.min_order_qty AS minOrderQty
         FROM buying_pools bp
         JOIN supplier_catalogue sc ON bp.catalogue_id = sc.catalogue_id
         JOIN products p ON sc.product_id = p.product_id
         JOIN suppliers s ON sc.supplier_id = s.supplier_id
         WHERE bp.status = ${targetStatus}
-          AND UNIX_TIMESTAMP(bp.expiration_time) > ${nowEpochSeconds}
+          AND (${targetStatus} <> 'ACTIVE' OR UNIX_TIMESTAMP(bp.expiration_time) > ${nowEpochSeconds})
           AND ST_Distance_Sphere(ST_GeomFromText(${pointWkt}, 4326), bp.geographic_zone) <= ${maxRadiusMeters}
         ORDER BY distanceMeters ASC
       `;
@@ -146,7 +184,7 @@ async function discoverNearbyPools(req, res) {
           s.supplier_id AS supplierId,
           s.company_name AS companyName,
           sc.catalogue_id AS catalogueId,
-          sc.price_per_unit AS pricePerUnit,
+          bp.unit_price AS pricePerUnit,
           sc.min_order_qty AS minOrderQty
         FROM buying_pools bp
         JOIN supplier_catalogue sc ON bp.catalogue_id = sc.catalogue_id
@@ -154,7 +192,7 @@ async function discoverNearbyPools(req, res) {
         JOIN suppliers s ON sc.supplier_id = s.supplier_id
         JOIN restaurants r ON r.restaurant_id = ${defaultRestaurantId}
         WHERE bp.status = ${targetStatus}
-          AND UNIX_TIMESTAMP(bp.expiration_time) > ${nowEpochSeconds}
+          AND (${targetStatus} <> 'ACTIVE' OR UNIX_TIMESTAMP(bp.expiration_time) > ${nowEpochSeconds})
           AND ST_Distance_Sphere(r.location_coord, bp.geographic_zone) <= ${maxRadiusMeters}
         ORDER BY distanceMeters ASC
       `;
@@ -193,7 +231,9 @@ async function discoverNearbyPools(req, res) {
         progressPercentage: lifecycle.progressPercentage(currentQty, targetMoq),
         expirationTime: row.expirationEpoch ? new Date(Number(row.expirationEpoch) * 1000).toISOString() : null,
         distanceMeters: Number(row.distanceMeters),
-        isEligible: Number(row.distanceMeters) <= maxRadiusMeters
+        // Eligibility is the pledge rule (5 km), not the browsing radius: a
+        // kitchen may widen the view to 10 km but still cannot pledge outside 5.
+        isEligible: Number(row.distanceMeters) <= PLEDGE_RADIUS_METERS
       };
     });
 

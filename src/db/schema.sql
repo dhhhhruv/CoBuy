@@ -122,6 +122,7 @@ CREATE TABLE suppliers (
   user_id CHAR(36) NOT NULL,
   company_name VARCHAR(100) NOT NULL,
   contact_email VARCHAR(100) NOT NULL,
+  upi_id VARCHAR(100) NULL,          -- UPI VPA kitchens pay into, e.g. freshfoods@okicici
   warehouse_coord POINT NOT NULL SRID 4326,
 
   CONSTRAINT pk_suppliers PRIMARY KEY (supplier_id),
@@ -180,7 +181,8 @@ CREATE TABLE supplier_catalogue (
 -- 7. BUYING_POOLS Table
 -- Active collective purchasing pools tied to a catalogue offer.
 -- Viva Note:
--- - target_moq is snapshotted from catalogue to freeze the target at pool creation.
+-- - target_moq and unit_price are snapshotted from catalogue to freeze the
+--   commercial terms at pool creation; later catalogue edits cannot rewrite them.
 -- - current_qty tracks aggregate weight and is updated atomically inside transactions.
 -- - geographic_zone defines the centre point for 5 km proximity checks.
 -- ============================================================================
@@ -191,6 +193,7 @@ CREATE TABLE buying_pools (
   status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
   current_qty DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   target_moq DECIMAL(10,2) NOT NULL,
+  unit_price DECIMAL(10,2) NOT NULL,
   expiration_time TIMESTAMP NOT NULL,
 
   CONSTRAINT pk_buying_pools PRIMARY KEY (pool_id),
@@ -200,6 +203,7 @@ CREATE TABLE buying_pools (
   CONSTRAINT chk_pools_status CHECK (status IN ('ACTIVE', 'FULFILLED', 'EXPIRED', 'CANCELLED')),
   CONSTRAINT chk_pools_current_qty CHECK (current_qty >= 0.00),
   CONSTRAINT chk_pools_target_moq CHECK (target_moq > 0.00),
+  CONSTRAINT chk_pools_unit_price CHECK (unit_price > 0.00),
   SPATIAL INDEX idx_pools_zone (geographic_zone)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -211,7 +215,11 @@ CREATE TABLE buying_pools (
 -- - Resolves Many-to-Many between RESTAURANTS and BUYING_POOLS.
 -- - UNIQUE(pool_id, restaurant_id) enforces exactly one micro-order per kitchen per pool (Decision 2.2).
 -- - pledged_amount = requested_qty * price_per_unit.
--- - payment_status tracks commitment (PENDING, PAID) without requiring an out-of-scope payment gateway.
+-- - payment_status: PENDING -> SUBMITTED (kitchen paid by UPI and supplied a UTR)
+--   -> PAID (supplier verified the credit). No card/UPI gateway is integrated.
+-- - payment_reference stores the UPI UTR / transaction reference the kitchen submits.
+-- - delivery_status tracks physical fulfillment after FULFILLED: PENDING -> DISPATCHED -> RECEIVED.
+-- - paid_at / dispatched_at / received_at timestamp each transition for the tracking timeline.
 -- ============================================================================
 CREATE TABLE micro_orders (
   order_id CHAR(36) NOT NULL,
@@ -220,7 +228,12 @@ CREATE TABLE micro_orders (
   requested_qty DECIMAL(10,2) NOT NULL,
   pledged_amount DECIMAL(10,2) NOT NULL,
   payment_status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  payment_reference VARCHAR(64) NULL,
+  delivery_status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  paid_at TIMESTAMP NULL,
+  dispatched_at TIMESTAMP NULL,
+  received_at TIMESTAMP NULL,
 
   CONSTRAINT pk_micro_orders PRIMARY KEY (order_id),
   CONSTRAINT fk_orders_pool FOREIGN KEY (pool_id)
@@ -232,6 +245,7 @@ CREATE TABLE micro_orders (
   CONSTRAINT uq_orders_pool_restaurant UNIQUE (pool_id, restaurant_id),
   CONSTRAINT chk_orders_qty CHECK (requested_qty > 0.00),
   CONSTRAINT chk_orders_pledge CHECK (pledged_amount >= 0.00),
-  CONSTRAINT chk_orders_payment_status CHECK (payment_status IN ('PENDING', 'PAID'))
+  CONSTRAINT chk_orders_payment_status CHECK (payment_status IN ('PENDING', 'SUBMITTED', 'PAID')),
+  CONSTRAINT chk_orders_delivery_status CHECK (delivery_status IN ('PENDING', 'DISPATCHED', 'RECEIVED'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

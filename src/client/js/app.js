@@ -12,12 +12,14 @@ import { initHealthCheck } from './components/HealthBanner.js';
 
 // Pages
 import { renderAuthPage, bindAuthEvents } from './pages/AuthPage.js';
+import { renderOAuthCallbackPage, bindOAuthCallbackEvents } from './pages/OAuthCallbackPage.js';
 import { renderRestaurantDashboardPage } from './pages/RestaurantDashboardPage.js';
 import { renderKitchenProfilePage, bindKitchenProfileEvents } from './pages/KitchenProfilePage.js';
 import { renderPoolDiscoveryPage, bindPoolDiscoveryEvents } from './pages/PoolDiscoveryPage.js';
+import { renderComparePricesPage } from './pages/ComparePricesPage.js';
 import { renderPoolDetailPage, bindPoolDetailEvents } from './pages/PoolDetailPage.js';
 import { renderOrdersPage, bindOrdersEvents } from './pages/OrdersPage.js';
-import { renderSupplierDashboardPage } from './pages/SupplierDashboardPage.js';
+import { renderSupplierDashboardPage, bindSupplierDashboardEvents } from './pages/SupplierDashboardPage.js';
 import { renderSupplierProfilePage, bindSupplierProfileEvents } from './pages/SupplierProfilePage.js';
 import { renderCataloguePage, bindCatalogueEvents } from './pages/CataloguePage.js';
 import { renderCreatePoolPage, bindCreatePoolEvents } from './pages/CreatePoolPage.js';
@@ -42,6 +44,13 @@ function updateNav() {
 router.register('/auth', {
   render: renderAuthPage,
   afterRender: () => bindAuthEvents(router)
+});
+
+// Google sign-in lands here with a one-time handoff code (see oauthHandoff.js).
+// Registered before the generic auth redirect below can claim the URL.
+router.register('/auth/callback', {
+  render: renderOAuthCallbackPage,
+  afterRender: (params, query) => bindOAuthCallbackEvents(router, query)
 });
 
 router.register('/dashboard', {
@@ -71,6 +80,12 @@ router.register('/pools/:id', {
   afterRender: (params) => bindPoolDetailEvents(params, router)
 });
 
+router.register('/compare', {
+  auth: true,
+  role: 'restaurant_owner',
+  render: renderComparePricesPage
+});
+
 router.register('/orders', {
   auth: true,
   role: 'restaurant_owner',
@@ -81,7 +96,8 @@ router.register('/orders', {
 router.register('/supplier/dashboard', {
   auth: true,
   role: 'supplier',
-  render: renderSupplierDashboardPage
+  render: renderSupplierDashboardPage,
+  afterRender: () => bindSupplierDashboardEvents(router)
 });
 
 router.register('/supplier/profile', {
@@ -188,7 +204,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     return;
   }
 
-  if (user && hash.startsWith('#/auth')) {
+  if (user && hash.startsWith('#/auth') && !hash.startsWith('#/auth/callback')) {
     router.navigate(homeFor(store.role));
     return;
   }

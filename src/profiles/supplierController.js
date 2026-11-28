@@ -8,12 +8,28 @@ const crypto = require('crypto');
 const prisma = require('../db/prisma');
 const { validateCoordinates, formatPointWKT } = require('../utils/geoUtils');
 
+// UPI VPA, e.g. freshfoods@okicici. Kept deliberately strict: the server builds
+// payment links from this value, so it must be a single well-formed address.
+const UPI_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}@[a-zA-Z]{2,32}$/;
+
+/** Returns { valid, value?, error? } for an optional UPI ID. */
+function normalizeUpiId(upiId) {
+  if (upiId === undefined || upiId === null || String(upiId).trim() === '') {
+    return { valid: true, value: null };
+  }
+  const value = String(upiId).trim().toLowerCase();
+  if (!UPI_ID_PATTERN.test(value)) {
+    return { valid: false, error: 'UPI ID must look like name@bank, e.g. freshfoods@okicici' };
+  }
+  return { valid: true, value };
+}
+
 /**
  * Create a new supplier company profile.
  * Viva Note: user_id is automatically linked to req.user.userId (Decision 2.1).
  */
 async function createSupplier(req, res) {
-  const { companyName, contactEmail, latitude, longitude } = req.body;
+  const { companyName, contactEmail, upiId, latitude, longitude } = req.body;
 
   if (!companyName || typeof companyName !== 'string' || companyName.trim().length === 0) {
     return res.status(400).json({
@@ -50,6 +66,15 @@ async function createSupplier(req, res) {
     });
   }
 
+  const upiCheck = normalizeUpiId(upiId);
+  if (!upiCheck.valid) {
+    return res.status(400).json({
+      success: false,
+      error: { code: 'INVALID_UPI_ID', message: upiCheck.error },
+      timestamp: new Date().toISOString()
+    });
+  }
+
   const cleanName = companyName.trim();
   const cleanEmail = contactEmail.trim().toLowerCase();
   const supplierId = crypto.randomUUID();
@@ -73,8 +98,8 @@ async function createSupplier(req, res) {
     }
 
     await prisma.$executeRaw`
-      INSERT INTO suppliers (supplier_id, user_id, company_name, contact_email, warehouse_coord)
-      VALUES (${supplierId}, ${req.user.userId}, ${cleanName}, ${cleanEmail}, ST_GeomFromText(${pointWkt}, 4326))
+      INSERT INTO suppliers (supplier_id, user_id, company_name, contact_email, upi_id, warehouse_coord)
+      VALUES (${supplierId}, ${req.user.userId}, ${cleanName}, ${cleanEmail}, ${upiCheck.value}, ST_GeomFromText(${pointWkt}, 4326))
     `;
 
     return res.status(201).json({
@@ -84,6 +109,7 @@ async function createSupplier(req, res) {
         userId: req.user.userId,
         companyName: cleanName,
         contactEmail: cleanEmail,
+        upiId: upiCheck.value,
         warehouseLocation: {
           latitude: coordCheck.lat,
           longitude: coordCheck.lng
@@ -116,6 +142,7 @@ async function getMySupplier(req, res) {
         user_id AS userId,
         company_name AS companyName,
         contact_email AS contactEmail,
+        upi_id AS upiId,
         ST_X(warehouse_coord) AS longitude,
         ST_Y(warehouse_coord) AS latitude
       FROM suppliers
@@ -142,6 +169,7 @@ async function getMySupplier(req, res) {
         userId: s.userId,
         companyName: s.companyName,
         contactEmail: s.contactEmail,
+        upiId: s.upiId || null,
         warehouseLocation: {
           latitude: Number(s.latitude),
           longitude: Number(s.longitude)
@@ -225,7 +253,7 @@ async function getSupplierById(req, res) {
  */
 async function updateSupplier(req, res, next) {
   const { id } = req.params;
-  const { companyName, contactEmail, latitude, longitude } = req.body;
+  const { companyName, contactEmail, upiId, latitude, longitude } = req.body;
 
   try {
     const existing = await prisma.suppliers.findUnique({ where: { supplier_id: id } });
@@ -267,6 +295,18 @@ async function updateSupplier(req, res, next) {
         });
       }
       data.contact_email = contactEmail.trim().toLowerCase();
+    }
+
+    if (upiId !== undefined) {
+      const upiCheck = normalizeUpiId(upiId);
+      if (!upiCheck.valid) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_UPI_ID', message: upiCheck.error },
+          timestamp: new Date().toISOString()
+        });
+      }
+      data.upi_id = upiCheck.value;
     }
 
     const hasLat = latitude !== undefined;
@@ -318,6 +358,7 @@ async function updateSupplier(req, res, next) {
         user_id AS userId,
         company_name AS companyName,
         contact_email AS contactEmail,
+        upi_id AS upiId,
         ST_X(warehouse_coord) AS longitude,
         ST_Y(warehouse_coord) AS latitude
       FROM suppliers
@@ -333,6 +374,7 @@ async function updateSupplier(req, res, next) {
         userId: s.userId,
         companyName: s.companyName,
         contactEmail: s.contactEmail,
+        upiId: s.upiId || null,
         warehouseLocation: { latitude: Number(s.latitude), longitude: Number(s.longitude) }
       },
       timestamp: new Date().toISOString()

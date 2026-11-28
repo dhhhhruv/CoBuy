@@ -18,7 +18,7 @@
     "test:aggregation": "node tests/aggregation_edge_test.js",
     "test:concurrency": "node tests/concurrency_test.js",
     "test:demo": "node tests/demo_run_test.js",
-    "test:all": "node tests/e2e_test.js && node tests/negative_tests.js && node tests/profile_crud_test.js && node tests/catalogue_pool_test.js && node tests/aggregation_edge_test.js && node tests/concurrency_test.js && node tests/demo_run_test.js"
+    "test:all": "node tests/e2e_test.js && node tests/negative_tests.js && node tests/oauth_refresh_test.js && node tests/profile_crud_test.js && node tests/catalogue_pool_test.js && node tests/aggregation_edge_test.js && node tests/concurrency_test.js && node tests/demo_run_test.js"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",
@@ -26,6 +26,7 @@
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
+    "express-rate-limit": "^7.5.1",
     "jsonwebtoken": "^9.0.2",
     "mysql2": "^3.9.7"
   },

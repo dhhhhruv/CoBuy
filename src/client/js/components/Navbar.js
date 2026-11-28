@@ -7,6 +7,7 @@
 import { store } from '../state.js';
 import { api } from '../api/client.js';
 import { showToast } from './Toast.js';
+import { escapeHtml } from '../utils/html.js';
 
 const ROLE_LABELS = {
   restaurant_owner: 'Cloud Kitchen',
@@ -22,6 +23,7 @@ const NAV_LINKS = {
   restaurant_owner: [
     { href: '/dashboard', label: 'Dashboard' },
     { href: '/pools', label: 'Discover Pools' },
+    { href: '/compare', label: 'Compare Prices' },
     { href: '/orders', label: 'My Orders' },
     { href: '/profile/kitchen', label: 'Kitchen Profile' }
   ],
@@ -34,7 +36,7 @@ const NAV_LINKS = {
 };
 
 function displayName(user) {
-  return user?.username || user?.name || user?.email || 'Account';
+  return escapeHtml(user?.username || user?.name || user?.email || 'Account');
 }
 
 function currentRoute() {

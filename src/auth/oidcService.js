@@ -6,7 +6,7 @@
 // ============================================================================
 
 const crypto = require('crypto');
-const { generateOAuthState } = require('./authUtils');
+const { signOAuthState, verifyOAuthState } = require('./authUtils');
 
 // Default provider configuration (Google OIDC endpoints)
 const GOOGLE_CONFIG = {
@@ -37,9 +37,8 @@ function getAuthorizationUrl({
     throw err;
   }
 
-  const rawState = generateOAuthState();
-  // State encodes a random CSRF token plus chosen initial role
-  const state = Buffer.from(JSON.stringify({ csrf: rawState, role })).toString('base64url');
+  // The state carries the selected role and a random nonce, signed by this server.
+  const state = signOAuthState({ role });
 
   const queryParams = new URLSearchParams({
     client_id: clientId,
@@ -60,30 +59,31 @@ function getAuthorizationUrl({
 
 /**
  * Parses and validates the state parameter from OAuth2 callback.
+ * Valid means the server issued it, its signature matches, and it has not expired.
  */
 function parseOAuthState(stateString) {
-  try {
-    const decoded = JSON.parse(Buffer.from(stateString, 'base64url').toString('utf8'));
-    return {
-      valid: true,
-      role: decoded.role || 'restaurant_owner',
-      csrf: decoded.csrf
-    };
-  } catch (err) {
+  const decoded = verifyOAuthState(stateString);
+  if (!decoded) {
     return {
       valid: false,
       role: 'restaurant_owner',
       csrf: null
     };
   }
+
+  return {
+    valid: true,
+    role: decoded.role || 'restaurant_owner',
+    csrf: decoded.csrf
+  };
 }
 
 /**
  * Exchanges an authorization code for OIDC identity.
  *
  * Security note: this only ever trusts the provider. There is no mock mode and
- * no simulated fallback — an invalid code, or a missing provider configuration,
- * fails closed instead of minting a verified identity.
+ * no simulated fallback — an invalid code, a missing provider configuration or
+ * an unverified email fails closed instead of minting a verified identity.
  *
  * @param {string} code - Authorization code from callback
  * @param {string} redirectUri - Must match the redirect_uri used in authorize
@@ -137,13 +137,17 @@ async function exchangeCodeForProfile(code, redirectUri = process.env.OAUTH_GOOG
   if (!profile.email) {
     throw new Error('OIDC userinfo did not include an email address');
   }
+  if (profile.email_verified !== true) {
+    const err = new Error('OIDC provider did not verify this email address');
+    err.code = 'EMAIL_NOT_VERIFIED';
+    throw err;
+  }
 
   return {
     email: profile.email,
     name: profile.name || profile.email.split('@')[0],
     sub: profile.sub,
-    provider: 'google',
-    isVerified: profile.email_verified === true
+    provider: 'google'
   };
 }
 

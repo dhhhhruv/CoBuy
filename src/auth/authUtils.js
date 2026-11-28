@@ -12,13 +12,8 @@ const dotenv = require('dotenv');
 
 dotenv.config();
 
-// Known placeholder values that must never sign real tokens.
-const PLACEHOLDER_JWT_SECRETS = new Set([
-  'cobuy_development_secret_key_change_in_production',
-  'replace_with_a_long_random_secret',
-  'your_jwt_secret_key',
-  'secret'
-]);
+// The template used to fall back to this value; it must never sign real tokens.
+const PLACEHOLDER_JWT_SECRET = 'cobuy_development_secret_key_change_in_production';
 
 /**
  * Resolves the JWT signing secret.
@@ -28,7 +23,7 @@ const PLACEHOLDER_JWT_SECRETS = new Set([
  */
 function resolveJwtSecret() {
   const secret = process.env.JWT_SECRET;
-  const unusable = !secret || secret.length < 32 || PLACEHOLDER_JWT_SECRETS.has(secret);
+  const unusable = !secret || secret.length < 32 || secret === PLACEHOLDER_JWT_SECRET;
 
   if (!unusable) return secret;
 
@@ -117,6 +112,54 @@ function generateOAuthState() {
   return crypto.randomBytes(16).toString('hex');
 }
 
+// Authorization states are only accepted for this long after they were issued.
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Issues a tamper-proof OAuth state: base64url payload plus an HMAC-SHA256
+ * signature. Only states the server signed itself are accepted later, so a
+ * caller cannot invent a state or alter the role and nonce inside it.
+ */
+function signOAuthState({ csrf, role = 'restaurant_owner' }) {
+  const payload = Buffer.from(JSON.stringify({
+    csrf: csrf || generateOAuthState(),
+    role,
+    iat: Date.now()
+  })).toString('base64url');
+  const signature = crypto.createHmac('sha256', JWT_SECRET).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+/**
+ * Verifies a state issued by signOAuthState. Returns the payload, or null when
+ * the signature is wrong, the state has expired, or it is malformed.
+ */
+function verifyOAuthState(state) {
+  if (typeof state !== 'string') return null;
+
+  const [payload, signature] = state.split('.');
+  if (!payload || !signature) return null;
+
+  const expected = crypto.createHmac('sha256', JWT_SECRET).update(payload).digest('base64url');
+  const provided = Buffer.from(signature);
+  const expectedBuffer = Buffer.from(expected);
+  if (provided.length !== expectedBuffer.length || !crypto.timingSafeEqual(provided, expectedBuffer)) {
+    return null;
+  }
+
+  let decoded;
+  try {
+    decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  } catch (error) {
+    return null;
+  }
+
+  if (!decoded || !decoded.csrf || typeof decoded.iat !== 'number') return null;
+  if (Date.now() - decoded.iat > OAUTH_STATE_TTL_MS) return null;
+
+  return decoded;
+}
+
 module.exports = {
   hashPassword,
   comparePassword,
@@ -125,5 +168,7 @@ module.exports = {
   verifyToken,
   hashToken,
   generateRefreshToken,
-  generateOAuthState
+  generateOAuthState,
+  signOAuthState,
+  verifyOAuthState
 };

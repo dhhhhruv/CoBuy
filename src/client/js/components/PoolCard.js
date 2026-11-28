@@ -5,6 +5,7 @@
 // ============================================================================
 
 import { renderMOQProgressBar } from './MOQProgressBar.js';
+import { escapeHtml } from '../utils/html.js';
 
 const fmtMoney = (value) => Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const fmtDistance = (meters) => {
@@ -24,38 +25,54 @@ function expiryLabel(iso) {
 }
 
 export function renderPoolCard(pool) {
+  const status = escapeHtml(pool.status || 'ACTIVE');
+  const productName = escapeHtml(pool.productName);
+  const supplierName = escapeHtml(pool.supplierName);
+  const unitOfMeasure = escapeHtml(pool.unitOfMeasure);
+  const poolId = escapeHtml(pool.poolId);
+  const detailPath = escapeHtml(pool.detailPath || `/pools/${pool.poolId}`);
+
   const statusClass = `badge-status-${String(pool.status || 'ACTIVE').toLowerCase()}`;
   const isActive = pool.status === 'ACTIVE';
+  // Discovery can be widened to 10 km, but pledging stays a 5 km rule. Saying
+  // so on the card avoids a filled pledge form that the API then rejects.
+  const outsidePledgeZone = pool.distanceMeters != null && Number(pool.distanceMeters) > 5000;
 
   return `
-    <div class="card" data-pool-id="${pool.poolId}" style="display: flex; flex-direction: column; gap: 0.9rem;">
+    <div class="card" data-pool-id="${poolId}" style="display: flex; flex-direction: column; gap: 0.9rem;">
       <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem;">
         <div>
-          <h3 style="font-size: 1.15rem; font-weight: 800; letter-spacing: -0.01em;">${pool.productName}</h3>
+          <h3 style="font-size: 1.15rem; font-weight: 800; letter-spacing: -0.01em;">${productName}</h3>
           <div style="font-size: 0.78rem; color: var(--text-2); margin-top: 0.15rem;">
-            ${pool.supplierName}${pool.geographicZone?.address ? ` · ${pool.geographicZone.address}` : ''}
+            ${supplierName}
           </div>
         </div>
         <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 0.4rem;">
-          <span class="badge ${statusClass}">${pool.status}</span>
+          <span class="badge ${statusClass}">${status}</span>
           ${pool.distanceMeters != null ? `<span style="font-size: 0.72rem; color: var(--text-2);">${fmtDistance(pool.distanceMeters)} away</span>` : ''}
         </div>
       </div>
 
       <div style="display: flex; align-items: baseline; gap: 0.4rem;">
         <span style="font-size: 1.45rem; font-weight: 800; color: var(--accent);">₹${fmtMoney(pool.pricePerUnit)}</span>
-        <span style="font-size: 0.78rem; color: var(--text-2);">per ${pool.unitOfMeasure}</span>
+        <span style="font-size: 0.78rem; color: var(--text-2);">per ${unitOfMeasure}</span>
       </div>
 
       ${renderMOQProgressBar(pool)}
 
       <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; color: var(--text-2);">
-        <span>${pool.supplierName ? `${pool.supplierName} wholesale offer` : 'Wholesale offer'}</span>
+        <span>${supplierName ? `${supplierName} wholesale offer` : 'Wholesale offer'}</span>
         <span>${expiryLabel(pool.expirationTime)}</span>
       </div>
 
-      <a href="#${pool.detailPath || `/pools/${pool.poolId}`}" class="btn ${isActive ? 'btn-primary' : 'btn-outline'}" style="text-align: center;">
-        ${isActive ? 'Join Pool & Pledge Qty' : 'View Pool Details'}
+      ${outsidePledgeZone
+        ? '<div class="form-help" style="color: var(--chip-text);">Outside the 5 km pledge zone — viewing only.</div>'
+        : ''}
+
+      <a href="#${detailPath}" class="btn ${isActive && !outsidePledgeZone ? 'btn-primary' : 'btn-outline'}" style="text-align: center;">
+        ${isActive
+          ? (outsidePledgeZone ? 'View Pool (outside 5 km)' : 'Join Pool & Pledge Qty')
+          : 'View Pool Details'}
       </a>
     </div>
   `;

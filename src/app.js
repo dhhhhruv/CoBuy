@@ -23,7 +23,12 @@ const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 dotenv.config();
 
 const app = express();
-const PORT = process.env.PORT || 5000;
+// 5055 matches .env.example and avoids macOS AirPlay, which occupies 5000.
+const PORT = process.env.PORT || 5055;
+
+// Behind a reverse proxy or load balancer, set TRUST_PROXY=1 so req.ip - and the
+// auth rate limiters keyed on it - see the real client instead of the proxy.
+if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
 
 // ----------------------------------------------------------------------------
 // Middleware Explanation (Viva Notes):
@@ -42,20 +47,17 @@ const allowedOrigins = new Set(
     `http://127.0.0.1:${PORT}`,
     ...(process.env.CORS_ORIGINS || '').split(',')
   ]
-    .map((origin) => origin && normalizeOrigin(origin))
+    .map(normalizeOrigin)
     .filter(Boolean)
 );
 
 app.use(cors({
   origin(origin, callback) {
     // No Origin header: same-origin navigation, curl, server-to-server.
-    if (!origin) return callback(null, true);
-    return callback(null, allowedOrigins.has(normalizeOrigin(origin)));
-  },
-  methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+    return callback(null, !origin || allowedOrigins.has(normalizeOrigin(origin)));
+  }
 }));
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json());
 app.use(express.static(path.join(__dirname, 'client')));
 
 // ----------------------------------------------------------------------------

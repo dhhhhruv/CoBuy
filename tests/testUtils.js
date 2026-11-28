@@ -85,10 +85,11 @@ async function createRestaurant(baseUrl, token, { name, latitude, longitude, wal
   return res.body.data;
 }
 
-async function createSupplier(baseUrl, token, { companyName, contactEmail, latitude, longitude }) {
+async function createSupplier(baseUrl, token, { companyName, contactEmail, upiId, latitude, longitude }) {
   const res = await request(baseUrl, 'POST', '/api/suppliers', {
     companyName,
     contactEmail,
+    upiId,
     latitude,
     longitude
   }, token);

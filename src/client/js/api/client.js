@@ -63,6 +63,11 @@ function normalizeOrder(order, pool = null) {
     requestedQty: num(order.requestedQty),
     pledgedAmount: num(order.pledgedAmount),
     paymentStatus: order.paymentStatus || 'PENDING',
+    paymentReference: order.paymentReference || null,
+    deliveryStatus: order.deliveryStatus || 'PENDING',
+    paidAt: order.paidAt || null,
+    dispatchedAt: order.dispatchedAt || null,
+    receivedAt: order.receivedAt || null,
     poolStatus: order.poolStatus || pool?.status || '',
     poolCurrentQty: order.poolCurrentQty === undefined ? null : num(order.poolCurrentQty),
     poolTargetMoq: order.poolTargetMoq === undefined ? null : num(order.poolTargetMoq),
@@ -242,6 +247,29 @@ class ApiClient {
   }
 
   // --- Authentication -------------------------------------------------------
+  /**
+   * Resolves the provider's authorization URL. Throws with the API's message
+   * (e.g. OAUTH_NOT_CONFIGURED) instead of bouncing the browser into JSON.
+   */
+  async startGoogleOAuth(role = 'restaurant_owner') {
+    const data = await this.request(
+      `/api/users/oauth/authorize${this.buildQuery({ provider: 'google', role })}`,
+      { auth: false }
+    );
+    return data.authorizationUrl;
+  }
+
+  /** Redeems the one-time code the OAuth callback redirected back with. */
+  async exchangeOAuthHandoff(handoff) {
+    const data = await this.request('/api/users/oauth/handoff', {
+      method: 'POST',
+      auth: false,
+      body: { handoff }
+    });
+    this.setTokens({ token: data.accessToken || data.token, refreshToken: data.refreshToken });
+    return data;
+  }
+
   async login(email, password) {
     const data = await this.request('/api/users/login', {
       method: 'POST',
@@ -377,13 +405,24 @@ class ApiClient {
     return pools.map(normalizePool);
   }
 
-  async getPoolById(poolId) {
-    const pool = await this.request(`/api/pools/${poolId}`, { auth: false });
+  /**
+   * Pool detail. Coordinates let the API return distanceMeters/isEligible so
+   * the UI can gate pledging before the order is attempted, and the bearer
+   * token lets a participant or the supplier read the micro-order list.
+   */
+  async getPoolById(poolId, coords = {}) {
+    const query = this.buildQuery({ lat: coords.lat, lng: coords.lng });
+    const pool = await this.request(`/api/pools/${poolId}${query}`);
     return normalizePool(pool);
   }
 
   async createPool(payload) {
     const pool = await this.request('/api/pools', { method: 'POST', body: payload });
+    return normalizePool(pool);
+  }
+
+  async cancelPool(poolId) {
+    const pool = await this.request(`/api/pools/${poolId}/cancel`, { method: 'POST' });
     return normalizePool(pool);
   }
 
@@ -408,10 +447,28 @@ class ApiClient {
     };
   }
 
-  async updatePaymentStatus(orderId, paymentStatus) {
+  /** UPI payee details plus app deep links for one order's exact amount. */
+  async getPaymentIntent(orderId) {
+    return this.request(`/api/orders/${orderId}/payment-intent`, { method: 'POST' });
+  }
+
+  async updatePaymentStatus(orderId, paymentStatus, paymentReference) {
     const order = await this.request(`/api/orders/${orderId}/payment`, {
       method: 'PATCH',
-      body: { paymentStatus }
+      body: paymentReference ? { paymentStatus, paymentReference } : { paymentStatus }
+    });
+    return normalizeOrder(order);
+  }
+
+  /** Kitchen declares the UPI transfer it already made (stored as SUBMITTED). */
+  async submitPaymentReference(orderId, paymentReference) {
+    return this.updatePaymentStatus(orderId, 'SUBMITTED', paymentReference);
+  }
+
+  async updateDeliveryStatus(orderId, deliveryStatus) {
+    const order = await this.request(`/api/orders/${orderId}/delivery`, {
+      method: 'PATCH',
+      body: { deliveryStatus }
     });
     return normalizeOrder(order);
   }

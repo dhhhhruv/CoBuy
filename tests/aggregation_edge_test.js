@@ -174,7 +174,7 @@ async function run() {
       'Kitchen ~20 km away rejected by the 5 km rule'
     );
 
-    const detail = await request(baseUrl, 'GET', `/api/pools/${guardPool.poolId}`);
+    const detail = await request(baseUrl, 'GET', `/api/pools/${guardPool.poolId}`, null, supplier.token);
     const orderSum = detail.body.data.orders.reduce((sum, o) => sum + o.requestedQty, 0);
     assert(orderSum === detail.body.data.currentQty, 'current_qty equals the sum of micro-orders');
 

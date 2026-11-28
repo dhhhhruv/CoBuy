@@ -154,13 +154,26 @@ error instead of a raw foreign-key failure.
 
 ---
 
-## C. Honest limitations
+## C. Design choices to defend
+
+These are deliberate rules, not missing features:
+
+- **Pledges on dead pools stay attached.** An `EXPIRED` or `CANCELLED` pool keeps its micro-orders as an audit trail. The pool state prevents any payment (`PAID` requires `FULFILLED`), so keeping the rows costs nothing and preserves history. Deleting them would also break the `UNIQUE(pool_id, restaurant_id)` identity.
+- **Pools never merge across companies.** A pool references exactly one `supplier_catalogue` row, so its supplier, price snapshot and MOQ are unambiguous. Merging suppliers would mean splitting one pool's quantity across companies and deciding who dispatches what.
+- **A kitchen can join two pools for the same product.** Uniqueness is `(pool_id, restaurant_id)`, not `(product, restaurant)`. Competing suppliers run separate pools; the cheapest-near-me view makes the comparison visible, and a kitchen may hedge across both.
+- **One order per kitchen per pool, and pledges are final.** Allowing edits means decrementing `current_qty` and possibly reopening a `FULFILLED` pool inside the same row-lock transaction. One immutable pledge keeps the aggregate auditable.
+- **Nobody sacrifices quantity when a pledge overshoots the MOQ.** If the MOQ is 50 crates and a kitchen needs 51, all 51 are accepted, the pool flips to `FULFILLED`, and the supplier delivers 51 crates. The MOQ is a supplier *minimum*, not a maximum. Trimming the last pledge would force a kitchen to accept less than it ordered based purely on request timing, and rejecting the whole pledge would leave it short. The surplus is reported as `overfillBy` so the UI can warn, and `progressPercentage` caps at 100%.
+- **Payment is not optional.** `PENDING → SUBMITTED` requires the paying kitchen and a UTR; `SUBMITTED → PAID` is the supplier verifying the credit; and `PENDING → DISPATCHED` returns `409 PAYMENT_REQUIRED`. A factory of fake “paid” clicks would be worthless, so the supplier must confirm money arrived before goods move.
+- **Google sign-in uses the existing OIDC backend, not a client-side hack.** The callback sets no tokens in the URL: it redirects with a 60-second single-use handoff code, and the SPA exchanges it over a same-origin POST. This keeps refresh tokens out of browser history and server logs.
+- **The map picker is a real map, not a lat/lng form.** Leaflet + OpenStreetMap + Nominatim need no API key, so the demo runs without a billing account; the numeric inputs remain as an offline fallback. A Google Maps key can replace the tile layer without touching the form contract.
+
+## D. Honest limitations
 
 Say these as extensions, not features:
 
-- No payment gateway, refunds, payouts or transaction ledger; `payment_status` is a commitment flag updated by an authorized user.
-- Reaching the MOQ does **not** mean the supplier accepted or dispatched the order; there is no supplier confirmation state.
-- No delivery tracking.
+- No notifications of any kind (email, SMS, in-app); both sides must revisit the pool to see state changes.
+- No payment gateway or webhook: the UPI link is an intent built from the supplier's VPA, the kitchen submits the UTR, and the supplier verifies it. There is no escrow, no automatic refund, and a false UTR is caught by the supplier rather than by an API.
+- Delivery is a two-step state (`PENDING → DISPATCHED → RECEIVED`) with timestamps on each micro-order. There is no driver GPS, live route tracking or partial-shipment handling; the timeline is milestone-based.
 - `wallet_balance` is stored but not debited by any flow.
-- A kitchen cannot increase an existing pledge; it would need an update endpoint.
-- Cancellation is a reserved status with no endpoint yet.
+- A kitchen cannot increase an existing pledge; it would need an update endpoint and careful decrement logic.
+- `CANCELLED` is reachable only from `ACTIVE`; a supplier cannot cancel a fulfilled pool.

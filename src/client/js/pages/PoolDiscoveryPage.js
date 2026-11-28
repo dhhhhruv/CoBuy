@@ -8,6 +8,7 @@ import { api } from '../api/client.js';
 import { store } from '../state.js';
 import { renderPoolCard } from '../components/PoolCard.js';
 import { showError } from '../components/Toast.js';
+import { escapeHtml } from '../utils/html.js';
 
 const RADIUS_OPTIONS = [2000, 5000, 10000];
 let radius = 5000;
@@ -16,8 +17,8 @@ let initialPools = [];
 function emptyState(message, hint) {
   return `
     <div class="card" style="grid-column: 1 / -1; text-align: center; padding: 3rem;">
-      <h3>${message}</h3>
-      <p style="color: var(--text-2); margin-top: 0.5rem;">${hint}</p>
+      <h3>${escapeHtml(message)}</h3>
+      <p style="color: var(--text-2); margin-top: 0.5rem;">${escapeHtml(hint)}</p>
     </div>
   `;
 }
@@ -36,9 +37,9 @@ export async function renderPoolDiscoveryPage() {
     <div class="container">
       <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 1.5rem; gap: 1rem; flex-wrap: wrap;">
         <div>
-          <h1 style="font-size: 1.85rem; font-weight: 800;">Discover Buying Pools</h1>
+          <h1 class="page-title">Discover Buying Pools</h1>
           <p style="color: var(--text-2); margin-top: 0.25rem;">
-            Around <strong>${store.location.address}</strong> · <span id="pool-count">${pools.length}</span> pool(s) in range
+            Around <strong>${escapeHtml(store.location.address)}</strong> · <span id="pool-count">${pools.length}</span> pool(s) in range
           </p>
         </div>
 

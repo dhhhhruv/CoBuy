@@ -8,6 +8,7 @@ import { api } from '../api/client.js';
 import { store } from '../state.js';
 import { renderMOQProgressBar } from '../components/MOQProgressBar.js';
 import { showToast, showError } from '../components/Toast.js';
+import { escapeHtml } from '../utils/html.js';
 
 let activeKeyHandler = null;
 
@@ -24,8 +25,24 @@ const dateLabel = (iso) => (iso ? new Date(iso).toLocaleString() : '—');
 
 export async function renderPoolDetailPage(params) {
   const poolId = params.id;
-  const pool = await api.getPoolById(poolId);
   const isSupplier = store.role === 'supplier';
+
+  // Kitchens send their own position so the view can show the real distance and
+  // refuse a pledge outside 5 km before the modal is filled in.
+  const pool = await api.getPoolById(
+    poolId,
+    isSupplier ? {} : { lat: store.location.latitude, lng: store.location.longitude }
+  );
+
+  // User-supplied text is escaped once, at the data boundary.
+  pool.productName = escapeHtml(pool.productName);
+  pool.supplierName = escapeHtml(pool.supplierName);
+  pool.unitOfMeasure = escapeHtml(pool.unitOfMeasure);
+  for (const order of pool.orders) {
+    order.restaurantName = escapeHtml(order.restaurantName);
+    order.paymentReference = escapeHtml(order.paymentReference || '');
+    order.orderId = escapeHtml(order.orderId);
+  }
 
   let kitchenProfile = null;
   let myOrder = null;
@@ -35,7 +52,11 @@ export async function renderPoolDetailPage(params) {
     myOrder = myOrders.find((order) => order.poolId === poolId) || null;
   }
 
-  const canPledge = pool.status === 'ACTIVE' && !isSupplier && kitchenProfile && !myOrder;
+  const canPledge = pool.status === 'ACTIVE'
+    && !isSupplier
+    && Boolean(kitchenProfile)
+    && !myOrder
+    && pool.isEligible !== false;
   const overfill = pool.currentQty > pool.targetMoq
     ? (pool.currentQty - pool.targetMoq).toFixed(2)
     : null;
@@ -57,6 +78,12 @@ export async function renderPoolDetailPage(params) {
           Your kitchen already pledged <strong>${qty(myOrder.requestedQty)} ${pool.unitOfMeasure}</strong>
           (₹${money(myOrder.pledgedAmount)}) · payment ${myOrder.paymentStatus}.
           <a href="#/orders" style="color: inherit; text-decoration: underline;">View order</a>
+        </div>
+      ` : ''}
+      ${pool.isEligible === false ? `
+        <div class="form-alert form-alert--error" style="margin-bottom: 1rem;">
+          This pool is ${(Number(pool.distanceMeters) / 1000).toFixed(1)} km from your kitchen.
+          Pledging is limited to a 5 km delivery cluster.
         </div>
       ` : ''}
       <div style="display: flex; justify-content: flex-end; gap: 1rem;">
@@ -83,7 +110,7 @@ export async function renderPoolDetailPage(params) {
         <div class="card-header">
           <div>
             <span class="badge ${STATUS_BADGE[pool.status] || STATUS_BADGE.ACTIVE}" style="margin-bottom: 0.5rem;">${pool.status}</span>
-            <h1 style="font-size: 2rem; font-weight: 800; color: var(--text);">${pool.productName}</h1>
+            <h1 class="page-title">${pool.productName}</h1>
             <p class="card-subtitle" style="font-size: 1rem; margin-top: 0.25rem;">
               Wholesale partner: <strong>${pool.supplierName}</strong>
             </p>
@@ -142,6 +169,7 @@ export async function renderPoolDetailPage(params) {
                   <th>Quantity</th>
                   <th>Pledged Amount</th>
                   <th>Payment</th>
+                  <th>Delivery</th>
                   <th>Placed</th>
                   ${isSupplier ? '<th>Action</th>' : ''}
                 </tr>
@@ -153,8 +181,16 @@ export async function renderPoolDetailPage(params) {
                     <td>${qty(order.requestedQty)} ${pool.unitOfMeasure}</td>
                     <td>₹${money(order.pledgedAmount)}</td>
                     <td>
-                      <span class="badge ${order.paymentStatus === 'PAID' ? 'badge-status-paid' : 'badge-status-pending'}">
+                      <span class="badge ${order.paymentStatus === 'PAID' ? 'badge-status-paid' : order.paymentStatus === 'SUBMITTED' ? 'badge-status-active' : 'badge-status-pending'}">
                         ${order.paymentStatus}
+                      </span>
+                      ${order.paymentReference
+                        ? `<div style="font-size: 0.68rem; color: var(--text-2); margin-top: 0.25rem;">UTR ${order.paymentReference}</div>`
+                        : ''}
+                    </td>
+                    <td>
+                      <span class="badge ${order.deliveryStatus === 'RECEIVED' ? 'badge-status-fulfilled' : order.deliveryStatus === 'DISPATCHED' ? 'badge-status-active' : 'badge-status-pending'}">
+                        ${order.deliveryStatus}
                       </span>
                     </td>
                     <td style="font-size: 0.78rem; color: var(--text-2);">${new Date(order.createdAt).toLocaleDateString()}</td>
@@ -162,7 +198,23 @@ export async function renderPoolDetailPage(params) {
                       <td>
                         ${order.paymentStatus === 'PAID'
                           ? '<span style="color: var(--accent); font-size: 0.82rem; font-weight: 600;">Settled</span>'
-                          : `<button class="btn btn-outline btn-sm btn-mark-paid" data-order-id="${order.orderId}">Mark Paid</button>`}
+                          : order.paymentStatus === 'SUBMITTED'
+                            ? `<button class="btn btn-primary btn-sm btn-verify-payment" data-order-id="${order.orderId}">Verify Payment</button>
+                               <div style="font-size: 0.7rem; color: var(--text-2); margin-top: 0.25rem;">UTR ${order.paymentReference || '—'}</div>`
+                            : pool.status === 'FULFILLED'
+                              ? `<button class="btn btn-outline btn-sm btn-mark-paid" data-order-id="${order.orderId}">Mark Paid</button>`
+                              : '<span style="color: var(--text-2); font-size: 0.78rem;">Unlocks at MOQ</span>'}
+                        ${pool.status === 'FULFILLED' && order.deliveryStatus !== 'RECEIVED'
+                          ? order.deliveryStatus === 'PENDING'
+                            ? `<button class="btn btn-primary btn-sm btn-dispatch" data-order-id="${order.orderId}"
+                                       style="margin-top: 0.35rem;"
+                                       ${order.paymentStatus === 'PAID' ? '' : 'disabled title="Dispatch unlocks after payment is verified"'}>
+                                 ${order.paymentStatus === 'PAID' ? 'Mark Dispatched' : 'Unpaid — cannot dispatch'}
+                               </button>`
+                            : '<div style="color: var(--text-2); font-size: 0.78rem; margin-top: 0.35rem;">In transit</div>'
+                          : order.deliveryStatus === 'RECEIVED'
+                            ? '<div style="color: var(--accent); font-size: 0.78rem; font-weight: 600; margin-top: 0.35rem;">Delivered ✓</div>'
+                            : ''}
                       </td>
                     ` : ''}
                   </tr>
@@ -209,9 +261,17 @@ export async function renderPoolDetailPage(params) {
                 </div>
               </div>
 
+              <label class="form-check" style="display: flex; gap: 0.6rem; align-items: flex-start; margin-bottom: 1.25rem; font-size: 0.85rem; line-height: 1.5;">
+                <input type="checkbox" id="confirm-final" style="margin-top: 0.2rem;" required>
+                <span>
+                  I understand this pledge is final: it cannot be edited or withdrawn, and it activates only if the
+                  pool reaches its MOQ before it closes.
+                </span>
+              </label>
+
               <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
                 <button type="button" id="btn-cancel-modal" class="btn btn-outline">Cancel</button>
-                <button type="submit" id="btn-submit-order" class="btn btn-primary">Confirm & Pledge</button>
+                <button type="submit" id="btn-submit-order" class="btn btn-primary" disabled>Confirm & Pledge</button>
               </div>
             </form>
           </div>
@@ -231,12 +291,25 @@ export function bindPoolDetailEvents(params, router) {
   const calcTotal = document.getElementById('calc-total');
   const unit = openButton?.dataset.unit || '';
   const price = Number(openButton?.dataset.price || 0);
+  const confirmInput = document.getElementById('confirm-final');
+  const submitButton = document.getElementById('btn-submit-order');
 
   const closeModal = () => {
     if (modal) modal.style.display = 'none';
   };
 
+  const syncSubmitState = () => {
+    if (!submitButton) return;
+    if (submitButton.textContent === 'Committing...') return;
+    submitButton.disabled = !confirmInput?.checked;
+  };
+
+  confirmInput?.addEventListener('change', syncSubmitState);
+
   openButton?.addEventListener('click', () => {
+    // Every opening starts unconfirmed: the kitchen must re-read the warning.
+    if (confirmInput) confirmInput.checked = false;
+    syncSubmitState();
     if (modal) modal.style.display = 'flex';
   });
   document.getElementById('btn-close-modal')?.addEventListener('click', closeModal);
@@ -278,9 +351,44 @@ export function bindPoolDetailEvents(params, router) {
       router.navigate('/orders');
     } catch (error) {
       showError(error);
-      submit.disabled = false;
       submit.textContent = 'Confirm & Pledge';
+      submit.disabled = !confirmInput?.checked;
     }
+  });
+
+  document.querySelectorAll('.btn-dispatch').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const orderId = button.getAttribute('data-order-id');
+      button.disabled = true;
+      button.textContent = 'Saving...';
+      try {
+        await api.updateDeliveryStatus(orderId, 'DISPATCHED');
+        showToast('Order marked dispatched. The kitchen confirms receipt.', 'success');
+        await router.handleRoute();
+      } catch (error) {
+        showError(error);
+        button.disabled = false;
+        button.textContent = 'Mark Dispatched';
+      }
+    });
+  });
+
+  document.querySelectorAll('.btn-verify-payment').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const orderId = button.getAttribute('data-order-id');
+      if (!window.confirm('Confirm that this UTR has credited your account? The order will be marked PAID.')) return;
+      button.disabled = true;
+      button.textContent = 'Verifying...';
+      try {
+        await api.updatePaymentStatus(orderId, 'PAID');
+        showToast('Payment verified and marked PAID.', 'success');
+        await router.handleRoute();
+      } catch (error) {
+        showError(error);
+        button.disabled = false;
+        button.textContent = 'Verify Payment';
+      }
+    });
   });
 
   document.querySelectorAll('.btn-mark-paid').forEach((button) => {

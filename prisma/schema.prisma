@@ -15,6 +15,7 @@ model buying_pools {
   status             String               @default("ACTIVE") @db.VarChar(20)
   current_qty        Decimal              @default(0.00) @db.Decimal(10, 2)
   target_moq         Decimal              @db.Decimal(10, 2)
+  unit_price         Decimal              @db.Decimal(10, 2)
   expiration_time    DateTime             @db.Timestamp(0)
   supplier_catalogue supplier_catalogue   @relation(fields: [catalogue_id], references: [catalogue_id], onUpdate: NoAction, map: "fk_pools_catalogue")
   micro_orders       micro_orders[]
@@ -30,8 +31,13 @@ model micro_orders {
   restaurant_id  String       @db.Char(36)
   requested_qty  Decimal      @db.Decimal(10, 2)
   pledged_amount Decimal      @db.Decimal(10, 2)
-  payment_status String       @default("PENDING") @db.VarChar(20)
-  created_at     DateTime     @default(now()) @db.Timestamp(0)
+  payment_status  String      @default("PENDING") @db.VarChar(20)
+  payment_reference String?   @db.VarChar(64)
+  delivery_status String      @default("PENDING") @db.VarChar(20)
+  created_at      DateTime    @default(now()) @db.Timestamp(0)
+  paid_at         DateTime?   @db.Timestamp(0)
+  dispatched_at   DateTime?   @db.Timestamp(0)
+  received_at     DateTime?   @db.Timestamp(0)
   buying_pools   buying_pools @relation(fields: [pool_id], references: [pool_id], onUpdate: NoAction, map: "fk_orders_pool")
   restaurants    restaurants  @relation(fields: [restaurant_id], references: [restaurant_id], onUpdate: NoAction, map: "fk_orders_restaurant")
 
@@ -82,6 +88,7 @@ model suppliers {
   user_id            String               @db.Char(36)
   company_name       String               @db.VarChar(100)
   contact_email      String               @unique(map: "uq_suppliers_email") @db.VarChar(100)
+  upi_id             String?              @db.VarChar(100)
   warehouse_coord    Unsupported("point")
   supplier_catalogue supplier_catalogue[]
   users              users                @relation(fields: [user_id], references: [user_id], onUpdate: NoAction, map: "fk_suppliers_user")

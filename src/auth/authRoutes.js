@@ -6,20 +6,73 @@
 // ============================================================================
 
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const authController = require('./authController');
 const { authenticate } = require('./authMiddleware');
 
+/**
+ * Per-route limiter: each credential endpoint counts separately, so a burst of
+ * failed sign-ins cannot lock the same client out of registration or refresh.
+ */
+function limiter({ windowMs, max, message }) {
+  return rateLimit({
+    windowMs,
+    limit: max,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    handler: (req, res) => res.status(429).json({
+      success: false,
+      error: { code: 'RATE_LIMITED', message },
+      timestamp: new Date().toISOString()
+    })
+  });
+}
+
+// Production keeps the strict brute-force limits. Development raises them so a
+// local demo that signs in and out of the five seeded accounts from one machine
+// is not locked out; AUTH_RATE_LIMIT_MAX overrides both (set it in production).
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+
+function credentialLimit(productionMax, developmentMax) {
+  const override = Number(process.env.AUTH_RATE_LIMIT_MAX);
+  if (Number.isFinite(override) && override > 0) return override;
+  return IS_PRODUCTION ? productionMax : developmentMax;
+}
+
+const loginLimiter = limiter({
+  windowMs: 15 * 60 * 1000,
+  max: credentialLimit(10, 100),
+  message: 'Too many sign-in attempts. Try again in 15 minutes.'
+});
+const registerLimiter = limiter({
+  windowMs: 60 * 60 * 1000,
+  max: credentialLimit(10, 100),
+  message: 'Too many accounts created from this address. Try again later.'
+});
+const oauthTokenLimiter = limiter({
+  windowMs: 15 * 60 * 1000,
+  max: credentialLimit(10, 100),
+  message: 'Too many sign-in attempts. Try again in 15 minutes.'
+});
+const refreshLimiter = limiter({
+  windowMs: 15 * 60 * 1000,
+  max: credentialLimit(60, 600),
+  message: 'Too many token refreshes. Try again shortly.'
+});
+
 // 1. Standard Authentication Routes
-router.post('/register', authController.register);
-router.post('/login', authController.login);
-router.post('/refresh', authController.refresh);
+router.post('/register', registerLimiter, authController.register);
+router.post('/login', loginLimiter, authController.login);
+router.post('/refresh', refreshLimiter, authController.refresh);
 router.post('/logout', authController.logout);
 
 // 2. OAuth2 / OpenID Connect (OIDC) Routes
 router.get('/oauth/authorize', authController.oauthAuthorize);
 router.get('/oauth/callback', authController.oauthCallback);
-router.post('/oauth/token', authController.oauthToken);
+router.post('/oauth/token', oauthTokenLimiter, authController.oauthToken);
+// Browser sign-in redirects land in the SPA with a one-time code, never tokens.
+router.post('/oauth/handoff', oauthTokenLimiter, authController.oauthHandoffExchange);
 
 // 3. Protected token verification route
 router.get('/me', authenticate, authController.getMe);

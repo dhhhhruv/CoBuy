@@ -6,6 +6,8 @@
 
 import { api } from '../api/client.js';
 import { renderMOQProgressBar, moqRemaining } from '../components/MOQProgressBar.js';
+import { showToast, showError } from '../components/Toast.js';
+import { escapeHtml, escapeFields } from '../utils/html.js';
 
 const money = (value) => Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -17,7 +19,7 @@ export async function renderSupplierDashboardPage() {
       <div class="container" style="max-width: 720px; padding-top: 2rem;">
         <div class="card" style="padding: 2.5rem;">
           <span class="badge badge-status-pending" style="margin-bottom: 0.75rem;">SETUP NEEDED</span>
-          <h1 style="font-size: 1.75rem; font-weight: 800; margin-bottom: 0.5rem;">Create your supplier company</h1>
+          <h1 class="page-title" style="margin-bottom: 0.5rem;">Create your supplier company</h1>
           <p style="color: var(--text-2); line-height: 1.6;">
             Catalogue offers and buying pools belong to a supplier company profile. Add your company name,
             contact email and warehouse coordinates to unlock the catalogue.
@@ -28,10 +30,14 @@ export async function renderSupplierDashboardPage() {
     `;
   }
 
-  const [catalogue, pools] = await Promise.all([
+  const [rawCatalogue, rawPools] = await Promise.all([
     api.getMyCatalogue(),
     api.getPools({ supplierId: supplier.supplierId })
   ]);
+  const catalogue = rawCatalogue.map((offer) => escapeFields(offer, ['catalogueId', 'productName', 'unitOfMeasure', 'category']));
+  const pools = rawPools.map((pool) => escapeFields(pool, ['poolId', 'productName', 'unitOfMeasure']));
+  const companyName = escapeHtml(supplier.companyName);
+  const contactEmail = escapeHtml(supplier.contactEmail);
 
   const activePools = pools.filter((pool) => pool.status === 'ACTIVE');
   const fulfilledPools = pools.filter((pool) => pool.status === 'FULFILLED');
@@ -42,10 +48,10 @@ export async function renderSupplierDashboardPage() {
     <div class="container">
       <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 2rem; gap: 1rem; flex-wrap: wrap;">
         <div>
-          <h1 style="font-size: 1.85rem; font-weight: 800;">Supplier Hub: ${supplier.companyName}</h1>
+          <h1 class="page-title">Supplier Hub: ${companyName}</h1>
           <p style="color: var(--text-2); margin-top: 0.25rem;">
             Warehouse ${warehouse ? `${warehouse.latitude.toFixed(4)}, ${warehouse.longitude.toFixed(4)}` : 'not set'}
-            · ${supplier.contactEmail}
+            · ${contactEmail}
           </p>
         </div>
         <div style="display: flex; gap: 0.75rem;">
@@ -144,6 +150,9 @@ export async function renderSupplierDashboardPage() {
                     </div>
                     <div style="display: flex; align-items: center; gap: 0.6rem;">
                       <span class="badge badge-status-${pool.status.toLowerCase()}">${pool.status}</span>
+                      ${pool.status === 'ACTIVE'
+                        ? `<button class="btn btn-outline btn-sm btn-cancel-pool" data-pool-id="${pool.poolId}">Cancel Pool</button>`
+                        : ''}
                       <a href="#/supplier/pools/${pool.poolId}" class="btn btn-outline btn-sm">View Orders</a>
                     </div>
                   </div>
@@ -159,4 +168,25 @@ export async function renderSupplierDashboardPage() {
       </div>
     </div>
   `;
+}
+
+export function bindSupplierDashboardEvents(router) {
+  document.querySelectorAll('.btn-cancel-pool').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const poolId = button.getAttribute('data-pool-id');
+      if (!window.confirm('Cancel this pool? Kitchens can no longer pledge, and this cannot be undone.')) return;
+
+      button.disabled = true;
+      button.textContent = 'Cancelling...';
+      try {
+        await api.cancelPool(poolId);
+        showToast('Pool cancelled. No further pledges will be accepted.', 'success');
+        await router.handleRoute();
+      } catch (error) {
+        showError(error);
+        button.disabled = false;
+        button.textContent = 'Cancel Pool';
+      }
+    });
+  });
 }

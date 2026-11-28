@@ -12,7 +12,11 @@ const crypto = require('crypto');
 const prisma = require('../db/prisma');
 const { AppError } = require('../middleware/errorHandler');
 
-const EMAIL_UNIT_MAX = 20;
+// Column widths from schema.sql. Validating here turns a MySQL truncation
+// error (500) into a clear 400 instead of leaking a driver message.
+const PRODUCT_NAME_MAX = 100;
+const UNIT_MAX = 20;
+const CATEGORY_MAX = 50;
 
 function formatProduct(product) {
   return {
@@ -64,12 +68,18 @@ async function createProduct(req, res, next) {
     if (!unitOfMeasure || typeof unitOfMeasure !== 'string' || unitOfMeasure.trim().length === 0) {
       throw new AppError('unitOfMeasure is required (e.g. "kg", "litre")', 400, 'VALIDATION_ERROR');
     }
-    if (unitOfMeasure.trim().length > EMAIL_UNIT_MAX) {
-      throw new AppError(`unitOfMeasure must be ${EMAIL_UNIT_MAX} characters or fewer`, 400, 'VALIDATION_ERROR');
-    }
-
     const name = productName.trim();
     const unit = unitOfMeasure.trim().toLowerCase();
+
+    if (name.length > PRODUCT_NAME_MAX) {
+      throw new AppError(`productName must be ${PRODUCT_NAME_MAX} characters or fewer`, 400, 'VALIDATION_ERROR');
+    }
+    if (unit.length > UNIT_MAX) {
+      throw new AppError(`unitOfMeasure must be ${UNIT_MAX} characters or fewer`, 400, 'VALIDATION_ERROR');
+    }
+    if (category !== undefined && category !== null && String(category).trim().length > CATEGORY_MAX) {
+      throw new AppError(`category must be ${CATEGORY_MAX} characters or fewer`, 400, 'VALIDATION_ERROR');
+    }
 
     const existing = await prisma.products.findFirst({
       where: { product_name: name, unit_of_measure: unit }
@@ -82,6 +92,21 @@ async function createProduct(req, res, next) {
         message: 'Product already exists in the shared catalogue',
         timestamp: new Date().toISOString()
       });
+    }
+
+    // Products are global, so one definition per name prevents near-duplicates
+    // such as "Tomato" and "Tomatoes" splitting buyers and pool discovery.
+    // MySQL's utf8mb4_unicode_ci collation makes this comparison case-insensitive.
+    const nameTaken = await prisma.products.findFirst({
+      where: { product_name: name }
+    });
+
+    if (nameTaken) {
+      throw new AppError(
+        `A product named "${nameTaken.product_name}" already exists (unit: ${nameTaken.unit_of_measure}). Use that definition or pick a different name.`,
+        409,
+        'PRODUCT_NAME_TAKEN'
+      );
     }
 
     const created = await prisma.products.create({
@@ -122,20 +147,42 @@ async function updateProduct(req, res, next) {
       if (typeof productName !== 'string' || productName.trim().length === 0) {
         throw new AppError('productName cannot be empty', 400, 'VALIDATION_ERROR');
       }
+      if (productName.trim().length > PRODUCT_NAME_MAX) {
+        throw new AppError(`productName must be ${PRODUCT_NAME_MAX} characters or fewer`, 400, 'VALIDATION_ERROR');
+      }
       data.product_name = productName.trim();
     }
     if (unitOfMeasure !== undefined) {
       if (typeof unitOfMeasure !== 'string' || unitOfMeasure.trim().length === 0) {
         throw new AppError('unitOfMeasure cannot be empty', 400, 'VALIDATION_ERROR');
       }
+      if (unitOfMeasure.trim().length > UNIT_MAX) {
+        throw new AppError(`unitOfMeasure must be ${UNIT_MAX} characters or fewer`, 400, 'VALIDATION_ERROR');
+      }
       data.unit_of_measure = unitOfMeasure.trim().toLowerCase();
     }
     if (category !== undefined) {
+      if (category !== null && String(category).trim().length > CATEGORY_MAX) {
+        throw new AppError(`category must be ${CATEGORY_MAX} characters or fewer`, 400, 'VALIDATION_ERROR');
+      }
       data.category = category === null ? null : String(category).trim();
     }
 
     if (Object.keys(data).length === 0) {
       throw new AppError('No updatable fields supplied', 400, 'VALIDATION_ERROR');
+    }
+
+    if (data.product_name) {
+      const duplicate = await prisma.products.findFirst({
+        where: { product_name: data.product_name, product_id: { not: id } }
+      });
+      if (duplicate) {
+        throw new AppError(
+          `A product named "${duplicate.product_name}" already exists. Pick a different name.`,
+          409,
+          'PRODUCT_NAME_TAKEN'
+        );
+      }
     }
 
     const updated = await prisma.products.update({ where: { product_id: id }, data });

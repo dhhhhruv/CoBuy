@@ -7,6 +7,8 @@
 import { api } from '../api/client.js';
 import { store } from '../state.js';
 import { showToast, showError } from '../components/Toast.js';
+import { renderLocationPicker, mountLocationPicker } from '../components/LocationPicker.js';
+import { escapeHtml } from '../utils/html.js';
 
 export async function renderSupplierProfilePage() {
   const existing = await api.getMySupplier();
@@ -30,30 +32,49 @@ export async function renderSupplierProfilePage() {
           <div class="form-group">
             <label class="form-label" for="sup-name">Company Name</label>
             <input type="text" id="sup-name" class="form-control" required
-                   value="${existing?.companyName || 'Supplier ' + (store.user?.username || '')}">
+                   value="${escapeHtml(existing?.companyName || 'Supplier ' + (store.user?.username || ''))}">
           </div>
 
           <div class="form-group">
             <label class="form-label" for="sup-email">Contact / Billing Email</label>
             <input type="email" id="sup-email" class="form-control" required
-                   value="${existing?.contactEmail || store.user?.email || ''}">
+                   value="${escapeHtml(existing?.contactEmail || store.user?.email || '')}">
           </div>
 
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label" for="wh-lat">Warehouse Latitude (WGS 84)</label>
-              <input type="number" step="0.000001" id="wh-lat" class="form-control" required
-                     value="${existing?.warehouseLocation?.latitude ?? 12.9600}">
-              <span class="form-help">SRID 4326</span>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label" for="wh-lng">Warehouse Longitude (WGS 84)</label>
-              <input type="number" step="0.000001" id="wh-lng" class="form-control" required
-                     value="${existing?.warehouseLocation?.longitude ?? 77.6300}">
-              <span class="form-help">SRID 4326</span>
-            </div>
+          <div class="form-group">
+            <label class="form-label" for="sup-upi">UPI ID for Collections</label>
+            <input type="text" id="sup-upi" class="form-control" placeholder="freshfoods@okicici"
+                   value="${escapeHtml(existing?.upiId || '')}">
+            <span class="form-help">
+              Kitchens pay this VPA once a pool fills up. The app builds the payment link from it,
+              then you verify the credit by marking the order paid.
+            </span>
           </div>
+
+          ${renderLocationPicker({
+            id: 'supplier-location',
+            lat: existing?.warehouseLocation?.latitude ?? 12.9600,
+            lng: existing?.warehouseLocation?.longitude ?? 77.6300,
+            label: 'Where is your warehouse?'
+          })}
+
+          <details style="margin-bottom: 1.5rem;">
+            <summary style="cursor: pointer; font-size: 0.82rem; color: var(--text-2);">
+              Advanced: exact coordinates (auto-filled from the map)
+            </summary>
+            <div class="form-row" style="margin-top: 0.75rem;">
+              <div class="form-group">
+                <label class="form-label" for="wh-lat">Warehouse Latitude (WGS 84)</label>
+                <input type="number" step="0.000001" id="wh-lat" class="form-control" required
+                       value="${existing?.warehouseLocation?.latitude ?? 12.9600}">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="wh-lng">Warehouse Longitude (WGS 84)</label>
+                <input type="number" step="0.000001" id="wh-lng" class="form-control" required
+                       value="${existing?.warehouseLocation?.longitude ?? 77.6300}">
+              </div>
+            </div>
+          </details>
 
           <div class="form-actions">
             ${existing ? '<button type="button" id="btn-delete-supplier" class="btn btn-outline">Delete Company</button>' : '<span></span>'}
@@ -72,11 +93,20 @@ export function bindSupplierProfileEvents(router) {
   const submit = document.getElementById('btn-save-supplier');
   const deleteButton = document.getElementById('btn-delete-supplier');
 
+  mountLocationPicker({
+    id: 'supplier-location',
+    latInputId: 'wh-lat',
+    lngInputId: 'wh-lng'
+  });
+
+  const originalLabel = submit?.textContent;
+
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const payload = {
       companyName: document.getElementById('sup-name').value.trim(),
       contactEmail: document.getElementById('sup-email').value.trim(),
+      upiId: document.getElementById('sup-upi').value.trim() || null,
       latitude: Number(document.getElementById('wh-lat').value),
       longitude: Number(document.getElementById('wh-lng').value)
     };
@@ -97,7 +127,7 @@ export function bindSupplierProfileEvents(router) {
       showError(error);
     } finally {
       submit.disabled = false;
-      submit.textContent = 'Save Company Changes';
+      submit.textContent = originalLabel || 'Save Company Changes';
     }
   });
 

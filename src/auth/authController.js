@@ -16,6 +16,7 @@ const {
   hashToken
 } = require('./authUtils');
 const oidcService = require('./oidcService');
+const { createHandoff, redeemHandoff } = require('./oauthHandoff');
 
 // Allowed roles as settled in DECISIONS.md
 const ALLOWED_ROLES = ['restaurant_owner', 'supplier'];
@@ -487,42 +488,67 @@ async function provisionOIDCUser({ email, name, role = 'restaurant_owner' }) {
 }
 
 /**
+ * Maps an OIDC exchange failure to the HTTP status and API error code.
+ */
+function oauthFailure(err) {
+  if (err.code === 'OAUTH_NOT_CONFIGURED') return { status: 503, code: 'OAUTH_NOT_CONFIGURED' };
+  if (err.code === 'EMAIL_NOT_VERIFIED') return { status: 403, code: 'OAUTH_EMAIL_NOT_VERIFIED' };
+  if (err.code === 'INVALID_GRANT') return { status: 401, code: 'OAUTH_EXCHANGE_REJECTED' };
+  return { status: 500, code: 'OAUTH_EXCHANGE_FAILED' };
+}
+
+/**
  * GET /api/users/oauth/callback
  * Authorization code callback handler from OAuth2/OIDC provider.
  */
 async function oauthCallback(req, res) {
   const { code, state, error } = req.query;
 
+  // A browser arrives here as a top-level navigation; an API client (or the
+  // test suite) sends no text/html Accept header. Browsers get sent back into
+  // the SPA, API clients keep receiving the JSON contract unchanged.
+  const wantsHtml = String(req.headers.accept || '').includes('text/html');
+
+  const reply = (status, payload) => res.status(status).json({
+    success: false,
+    error: payload,
+    timestamp: new Date().toISOString()
+  });
+
+  const fail = (status, errCode, message) => {
+    if (wantsHtml) {
+      const query = new URLSearchParams({ oauthError: errCode, oauthMessage: message });
+      return res.redirect(`/#/auth?${query.toString()}`);
+    }
+    return reply(status, { code: errCode, message });
+  };
+
   if (error) {
-    return res.status(400).json({
-      success: false,
-      error: {
-        code: 'OAUTH_ERROR',
-        message: `Provider returned error: ${error}`
-      },
-      timestamp: new Date().toISOString()
-    });
+    return fail(400, 'OAUTH_ERROR', `Provider returned error: ${error}`);
   }
 
   if (!code) {
-    return res.status(400).json({
-      success: false,
-      error: {
-        code: 'CODE_REQUIRED',
-        message: 'Authorization code is missing from callback query parameters'
-      },
-      timestamp: new Date().toISOString()
-    });
+    return fail(400, 'CODE_REQUIRED', 'Authorization code is missing from callback query parameters');
+  }
+
+  const stateData = oidcService.parseOAuthState(state);
+  if (!stateData.valid) {
+    return fail(401, 'INVALID_OAUTH_STATE', 'OAuth state is missing, invalid or expired. Start sign-in again.');
   }
 
   try {
-    const stateData = oidcService.parseOAuthState(state || '');
     const profile = await oidcService.exchangeCodeForProfile(code);
     const authResult = await provisionOIDCUser({
       email: profile.email,
       name: profile.name,
       role: stateData.role
     });
+
+    if (wantsHtml) {
+      // Tokens never travel in the URL: the SPA redeems this one-time code.
+      const handoff = createHandoff(authResult);
+      return res.redirect(`/#/auth/callback?handoff=${handoff}`);
+    }
 
     return res.status(200).json({
       success: true,
@@ -531,16 +557,35 @@ async function oauthCallback(req, res) {
     });
   } catch (err) {
     console.error('[OAuth Callback Error]:', err);
-    const status = err.code === 'OAUTH_NOT_CONFIGURED' ? 503 : err.code === 'INVALID_GRANT' ? 401 : 500;
-    return res.status(status).json({
+    const { status, code: errCode } = oauthFailure(err);
+    return fail(status, errCode, 'Failed to complete OAuth2/OIDC authentication: ' + err.message);
+  }
+}
+
+/**
+ * POST /api/users/oauth/handoff
+ * Redeems the single-use code from the browser redirect for the token pair.
+ */
+async function oauthHandoffExchange(req, res) {
+  const { handoff } = req.body;
+  const authResult = redeemHandoff(handoff);
+
+  if (!authResult) {
+    return res.status(401).json({
       success: false,
       error: {
-        code: err.code === 'INVALID_GRANT' ? 'OAUTH_EXCHANGE_REJECTED' : 'OAUTH_EXCHANGE_FAILED',
-        message: 'Failed to complete OAuth2/OIDC authentication: ' + err.message
+        code: 'OAUTH_HANDOFF_INVALID',
+        message: 'Sign-in link is invalid or has expired. Please sign in with Google again.'
       },
       timestamp: new Date().toISOString()
     });
   }
+
+  return res.status(200).json({
+    success: true,
+    data: authResult,
+    timestamp: new Date().toISOString()
+  });
 }
 
 /**
@@ -562,12 +607,27 @@ async function oauthToken(req, res) {
   }
 
   try {
-    const stateData = state ? oidcService.parseOAuthState(state) : { role };
+    let roleFromState = role;
+    if (state) {
+      const stateData = oidcService.parseOAuthState(state);
+      if (!stateData.valid) {
+        return res.status(401).json({
+          success: false,
+          error: {
+            code: 'INVALID_OAUTH_STATE',
+            message: 'OAuth state is invalid or expired. Start sign-in again.'
+          },
+          timestamp: new Date().toISOString()
+        });
+      }
+      roleFromState = stateData.role;
+    }
+
     const profile = await oidcService.exchangeCodeForProfile(code);
     const authResult = await provisionOIDCUser({
       email: profile.email,
       name: profile.name,
-      role: stateData.role || role
+      role: roleFromState
     });
 
     return res.status(200).json({
@@ -577,11 +637,11 @@ async function oauthToken(req, res) {
     });
   } catch (err) {
     console.error('[OAuth Token Exchange Error]:', err);
-    const status = err.code === 'OAUTH_NOT_CONFIGURED' ? 503 : err.code === 'INVALID_GRANT' ? 401 : 500;
+    const { status, code } = oauthFailure(err);
     return res.status(status).json({
       success: false,
       error: {
-        code: err.code === 'INVALID_GRANT' ? 'OAUTH_EXCHANGE_REJECTED' : 'OAUTH_EXCHANGE_FAILED',
+        code,
         message: err.message
       },
       timestamp: new Date().toISOString()
@@ -609,6 +669,7 @@ module.exports = {
   logout,
   oauthAuthorize,
   oauthCallback,
+  oauthHandoffExchange,
   oauthToken,
   getMe
 };

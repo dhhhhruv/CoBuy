@@ -10,6 +10,78 @@ const prisma = require('../db/prisma');
 const { AppError } = require('../middleware/errorHandler');
 const lifecycle = require('../pools/poolLifecycle');
 
+// Delivery lifecycle: the supplier dispatches a fulfilled order and the kitchen
+// confirms receipt. It is deliberately separate from payment_status.
+const DELIVERY_STATUSES = Object.freeze({
+  PENDING: 'PENDING',
+  DISPATCHED: 'DISPATCHED',
+  RECEIVED: 'RECEIVED'
+});
+const DELIVERY_STATUS_VALUES = Object.freeze(Object.values(DELIVERY_STATUSES));
+
+// Payment lifecycle: PENDING -> SUBMITTED (kitchen paid by UPI and recorded the
+// UTR) -> PAID (supplier verified the credit). No gateway is integrated, so the
+// supplier's verification is the settlement step.
+const PAYMENT_STATUSES = Object.freeze({
+  PENDING: 'PENDING',
+  SUBMITTED: 'SUBMITTED',
+  PAID: 'PAID'
+});
+const PAYMENT_STATUS_VALUES = Object.freeze(Object.values(PAYMENT_STATUSES));
+
+// UPI UTR / bank reference: 6-40 letters, digits or dashes.
+const PAYMENT_REFERENCE_PATTERN = /^[A-Z0-9-]{6,40}$/;
+
+/**
+ * Builds the UPI intent for an unpaid order. The supplier's VPA is the payee;
+ * the server composes the link so the browser cannot redirect money elsewhere.
+ */
+function buildUpiIntent({ order, supplier, productName }) {
+  const vpa = supplier.upi_id;
+  const payeeName = supplier.company_name;
+  const amount = Number(order.pledged_amount).toFixed(2);
+  const transactionRef = `COBUY${order.order_id.replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+  const note = `CoBuy ${productName || 'order'}`;
+
+  const params = new URLSearchParams({
+    pa: vpa,
+    pn: payeeName,
+    am: amount,
+    cu: 'INR',
+    tn: note,
+    tr: transactionRef
+  }).toString();
+
+  // App-specific schemes open the installed UPI app directly; `upi://` lets the
+  // OS show its own app chooser (same behaviour Zomato/Swiggy rely on).
+  const apps = [
+    { id: 'gpay', label: 'Google Pay', uri: `tez://upi/pay?${params}` },
+    { id: 'phonepe', label: 'PhonePe', uri: `phonepe://pay?${params}` },
+    { id: 'paytm', label: 'Paytm', uri: `paytmmp://pay?${params}` },
+    { id: 'any', label: 'Another UPI app', uri: `upi://pay?${params}` }
+  ];
+
+  return { vpa, payeeName, amount: Number(amount), note, transactionRef, upiUri: `upi://pay?${params}`, apps };
+}
+
+/** Shared response shape for order mutations, including tracking timestamps. */
+function orderPayload(order) {
+  return {
+    orderId: order.order_id,
+    poolId: order.pool_id,
+    restaurantId: order.restaurant_id,
+    requestedQty: Number(order.requested_qty),
+    pledgedAmount: Number(order.pledged_amount),
+    paymentStatus: order.payment_status,
+    paymentReference: order.payment_reference || null,
+    deliveryStatus: order.delivery_status,
+    createdAt: order.created_at,
+    paidAt: order.paid_at || null,
+    dispatchedAt: order.dispatched_at || null,
+    receivedAt: order.received_at || null
+  };
+}
+
 /**
  * POST /api/orders
  * Places a micro-order into an ACTIVE pool atomically inside an InnoDB transaction.
@@ -27,14 +99,22 @@ async function placeOrder(req, res, next) {
     await lifecycle.expireStalePools(prisma);
 
     // 1. Validation
-    if (!poolId || !requestedQty) {
+    if (!poolId || requestedQty === undefined || requestedQty === null || requestedQty === '') {
       throw new AppError('poolId and requestedQty are required', 400, 'INVALID_INPUT');
     }
 
-    const qty = Number(requestedQty);
-    if (isNaN(qty) || qty <= 0) {
+    const rawQty = Number(requestedQty);
+    if (!Number.isFinite(rawQty) || rawQty <= 0) {
       throw new AppError('requestedQty must be a positive number', 400, 'INVALID_QUANTITY');
     }
+
+    // DECIMAL(10,2) is the storage contract. Rejecting sub-cent precision keeps
+    // current_qty identical to SUM(requested_qty) instead of silently rounding
+    // one value and not the other.
+    if (Math.abs(rawQty * 100 - Math.round(rawQty * 100)) > 1e-9) {
+      throw new AppError('requestedQty supports at most 2 decimal places', 400, 'INVALID_QUANTITY');
+    }
+    const qty = Math.round(rawQty * 100) / 100;
 
     // 2. Resolve Restaurant
     let targetRestaurant = null;
@@ -83,7 +163,7 @@ async function placeOrder(req, res, next) {
         p.target_moq,
         p.expiration_time,
         UNIX_TIMESTAMP(p.expiration_time) AS expiration_epoch,
-        c.price_per_unit,
+        p.unit_price,
         c.min_order_qty,
         ST_Distance_Sphere(r.location_coord, p.geographic_zone) AS distance_meters
       FROM buying_pools p
@@ -120,7 +200,9 @@ async function placeOrder(req, res, next) {
     }
 
     // 5. Execute Atomic Transaction
-    const unitPrice = Number(pool.price_per_unit);
+    // unit_price is the pool's frozen snapshot, so a catalogue edit mid-pledge
+    // cannot change what this kitchen is charged.
+    const unitPrice = Number(pool.unit_price);
     const pledgedAmount = (qty * unitPrice).toFixed(2);
     const orderId = crypto.randomUUID();
 
@@ -277,9 +359,14 @@ async function getMyOrders(req, res, next) {
         unitOfMeasure: cat?.products?.unit_of_measure || 'kg',
         supplierName: cat?.suppliers?.company_name || 'Wholesale Partner',
         requestedQty: Number(o.requested_qty),
-        pricePerUnit: Number(cat?.price_per_unit || 0),
+        pricePerUnit: Number(o.buying_pools?.unit_price || 0),
         pledgedAmount: Number(o.pledged_amount),
         paymentStatus: o.payment_status,
+        paymentReference: o.payment_reference || null,
+        deliveryStatus: o.delivery_status,
+        paidAt: o.paid_at || null,
+        dispatchedAt: o.dispatched_at || null,
+        receivedAt: o.received_at || null,
         poolStatus: o.buying_pools?.status,
         poolCurrentQty: Number(o.buying_pools?.current_qty || 0),
         poolTargetMoq: Number(o.buying_pools?.target_moq || 0),
@@ -322,14 +409,42 @@ async function getPoolOrders(req, res, next) {
       throw new AppError('Buying pool not found', 404, 'POOL_NOT_FOUND');
     }
 
-    // Role check: if supplier, verify supplier ownership
+    // Authorization: the pool's supplier, or a kitchen that actually pledged
+    // into this pool. Holding the restaurant_owner role on its own is not
+    // enough - otherwise any kitchen could enumerate another pool's
+    // participants, quantities and payment/delivery statuses by guessing an id.
+    let allowed = false;
+
     if (req.user.roles.includes('supplier')) {
       const supplierProfile = await prisma.suppliers.findFirst({
         where: { user_id: req.user.userId }
       });
-      if (!supplierProfile || supplierProfile.supplier_id !== pool.supplier_catalogue.supplier_id) {
-        throw new AppError('You can only view orders for your own pools.', 403, 'FORBIDDEN');
+      allowed = Boolean(supplierProfile) && supplierProfile.supplier_id === pool.supplier_catalogue.supplier_id;
+    }
+
+    if (!allowed) {
+      const ownRestaurants = await prisma.restaurants.findMany({
+        where: { owner_id: req.user.userId },
+        select: { restaurant_id: true }
+      });
+      if (ownRestaurants.length > 0) {
+        const participation = await prisma.micro_orders.findFirst({
+          where: {
+            pool_id: poolId,
+            restaurant_id: { in: ownRestaurants.map((r) => r.restaurant_id) }
+          },
+          select: { order_id: true }
+        });
+        allowed = Boolean(participation);
       }
+    }
+
+    if (!allowed) {
+      throw new AppError(
+        'You can only view orders for a pool you supply or have pledged into.',
+        403,
+        'FORBIDDEN'
+      );
     }
 
     const orders = await prisma.micro_orders.findMany({
@@ -350,7 +465,12 @@ async function getPoolOrders(req, res, next) {
       requestedQty: Number(o.requested_qty),
       pledgedAmount: Number(o.pledged_amount),
       paymentStatus: o.payment_status,
-      createdAt: o.created_at
+      paymentReference: o.payment_reference || null,
+      deliveryStatus: o.delivery_status,
+      createdAt: o.created_at,
+      paidAt: o.paid_at || null,
+      dispatchedAt: o.dispatched_at || null,
+      receivedAt: o.received_at || null
     }));
 
     return res.status(200).json({
@@ -371,25 +491,108 @@ async function getPoolOrders(req, res, next) {
 }
 
 /**
+ * POST /api/orders/:id/payment-intent
+ * Kitchen-only. Returns the supplier's UPI payee details and ready-to-open
+ * app deep links for this order's exact amount. Nothing is charged here: the
+ * kitchen pays in its own UPI app and then submits the UTR.
+ */
+async function createPaymentIntent(req, res, next) {
+  try {
+    const { id } = req.params;
+
+    const order = await prisma.micro_orders.findUnique({
+      where: { order_id: id },
+      include: {
+        restaurants: true,
+        buying_pools: {
+          include: {
+            supplier_catalogue: {
+              include: { suppliers: true, products: true }
+            }
+          }
+        }
+      }
+    });
+
+    if (!order) {
+      throw new AppError('Order not found', 404, 'ORDER_NOT_FOUND');
+    }
+    if (order.restaurants.owner_id !== req.user.userId) {
+      throw new AppError('Only the kitchen that placed this order can start its payment.', 403, 'FORBIDDEN');
+    }
+
+    const pool = order.buying_pools;
+    if (pool.status !== lifecycle.POOL_STATUSES.FULFILLED) {
+      throw new AppError(
+        `Payment unlocks once the pool reaches its MOQ (this pool is ${pool.status})`,
+        409,
+        'POOL_NOT_FULFILLED'
+      );
+    }
+    if (order.payment_status === PAYMENT_STATUSES.PAID) {
+      throw new AppError('This order is already paid.', 409, 'ALREADY_PAID');
+    }
+
+    const supplier = pool.supplier_catalogue.suppliers;
+    if (!supplier.upi_id) {
+      throw new AppError(
+        'This supplier has not added a UPI ID yet, so no payment can be collected. Ask them to add it under Supplier Profile.',
+        409,
+        'SUPPLIER_UPI_MISSING'
+      );
+    }
+
+    const intent = buildUpiIntent({
+      order,
+      supplier,
+      productName: pool.supplier_catalogue.products?.product_name
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        orderId: order.order_id,
+        amount: intent.amount,
+        currency: 'INR',
+        payeeName: intent.payeeName,
+        payeeVpa: intent.vpa,
+        note: intent.note,
+        transactionRef: intent.transactionRef,
+        upiUri: intent.upiUri,
+        apps: intent.apps,
+        currentStatus: order.payment_status,
+        paymentReference: order.payment_reference || null
+      },
+      timestamp: new Date().toISOString()
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
  * PATCH /api/orders/:id/payment
- * Updates payment status (e.g. PENDING -> PAID).
- * Verifies authorization: only the restaurant owner or pool supplier can update.
+ * Payment transitions: PENDING -> SUBMITTED (kitchen, with UTR) -> PAID
+ * (supplier verification). Only the kitchen owner or the pool supplier can act.
  */
 async function updatePaymentStatus(req, res, next) {
   try {
     const { id } = req.params;
-    const { paymentStatus } = req.body;
+    const { paymentStatus, paymentReference } = req.body;
 
     if (!paymentStatus) {
       throw new AppError('paymentStatus is required', 400, 'INVALID_INPUT');
     }
 
-    const allowed = ['PENDING', 'PAID'];
-    if (!allowed.includes(paymentStatus.toUpperCase())) {
-      throw new AppError(`paymentStatus must be one of: ${allowed.join(', ')}`, 400, 'INVALID_PAYMENT_STATUS');
+    if (!PAYMENT_STATUS_VALUES.includes(String(paymentStatus).toUpperCase())) {
+      throw new AppError(
+        `paymentStatus must be one of: ${PAYMENT_STATUS_VALUES.join(', ')}`,
+        400,
+        'INVALID_PAYMENT_STATUS'
+      );
     }
 
-    const normalizedStatus = paymentStatus.toUpperCase();
+    const normalizedStatus = String(paymentStatus).toUpperCase();
 
     const order = await prisma.micro_orders.findUnique({
       where: { order_id: id },
@@ -417,22 +620,183 @@ async function updatePaymentStatus(req, res, next) {
       throw new AppError('You are not authorized to update payment status for this order.', 403, 'FORBIDDEN');
     }
 
+    // Money only moves once the pool has cleared its MOQ. Before that the
+    // pledge can still expire with no refund path, so payment is refused.
+    if (normalizedStatus !== 'PENDING' && order.buying_pools.status !== lifecycle.POOL_STATUSES.FULFILLED) {
+      throw new AppError(
+        `Payment can only be recorded once the pool is FULFILLED (this pool is ${order.buying_pools.status})`,
+        409,
+        'POOL_NOT_FULFILLED'
+      );
+    }
+
+    const data = { payment_status: normalizedStatus };
+
+    if (normalizedStatus === PAYMENT_STATUSES.SUBMITTED) {
+      // Only the paying kitchen declares a transfer; the supplier verifies it.
+      if (!isOwner) {
+        throw new AppError('Only the kitchen that placed the order can submit a payment reference.', 403, 'FORBIDDEN');
+      }
+
+      const reference = String(paymentReference || '').trim().toUpperCase();
+      if (!PAYMENT_REFERENCE_PATTERN.test(reference)) {
+        throw new AppError(
+          'Enter the UPI reference (UTR) from your payment app: 6-40 letters, digits or dashes.',
+          400,
+          'INVALID_PAYMENT_REFERENCE'
+        );
+      }
+      data.payment_reference = reference;
+    }
+
+    if (normalizedStatus === PAYMENT_STATUSES.PAID) {
+      // A supplier can settle directly (cash/bank transfer) or verify a UTR.
+      data.paid_at = order.paid_at || new Date();
+    }
+
+    if (normalizedStatus === PAYMENT_STATUSES.PENDING) {
+      // Supplier-only reversal: e.g. a UTR that never credited.
+      if (!isSupplier) {
+        throw new AppError('Only the pool supplier can reopen an order as unpaid.', 403, 'FORBIDDEN');
+      }
+      data.paid_at = null;
+      data.payment_reference = null;
+    }
+
     const updated = await prisma.micro_orders.update({
       where: { order_id: id },
-      data: { payment_status: normalizedStatus }
+      data
     });
 
     return res.status(200).json({
       success: true,
-      data: {
-        orderId: updated.order_id,
-        poolId: updated.pool_id,
-        restaurantId: updated.restaurant_id,
-        requestedQty: Number(updated.requested_qty),
-        pledgedAmount: Number(updated.pledged_amount),
-        paymentStatus: updated.payment_status,
-        createdAt: updated.created_at
-      },
+      data: orderPayload(updated),
+      timestamp: new Date().toISOString()
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * PATCH /api/orders/:id/delivery
+ * Records physical fulfillment after the pool is FULFILLED.
+ *  - PENDING -> DISPATCHED: only the pool's supplier.
+ *  - DISPATCHED -> RECEIVED: only the kitchen that placed the order.
+ * RECEIVED is terminal; there is no undo.
+ */
+async function updateDeliveryStatus(req, res, next) {
+  try {
+    const { id } = req.params;
+    const { deliveryStatus } = req.body;
+
+    if (!deliveryStatus) {
+      throw new AppError('deliveryStatus is required', 400, 'INVALID_INPUT');
+    }
+
+    const normalizedStatus = String(deliveryStatus).toUpperCase();
+    if (!DELIVERY_STATUS_VALUES.includes(normalizedStatus)) {
+      throw new AppError(
+        `deliveryStatus must be one of: ${DELIVERY_STATUS_VALUES.join(', ')}`,
+        400,
+        'INVALID_DELIVERY_STATUS'
+      );
+    }
+
+    const order = await prisma.micro_orders.findUnique({
+      where: { order_id: id },
+      include: {
+        restaurants: true,
+        buying_pools: {
+          include: {
+            supplier_catalogue: {
+              include: { suppliers: true }
+            }
+          }
+        }
+      }
+    });
+
+    if (!order) {
+      throw new AppError('Order not found', 404, 'ORDER_NOT_FOUND');
+    }
+
+    const isOwner = order.restaurants.owner_id === req.user.userId;
+    const isSupplier = order.buying_pools.supplier_catalogue.suppliers.user_id === req.user.userId;
+
+    if (!isOwner && !isSupplier) {
+      throw new AppError('You are not authorized to update delivery for this order.', 403, 'FORBIDDEN');
+    }
+
+    // Delivery only makes sense for a pool that actually cleared its MOQ.
+    if (order.buying_pools.status !== lifecycle.POOL_STATUSES.FULFILLED) {
+      throw new AppError(
+        `Delivery can only be recorded once the pool is FULFILLED (this pool is ${order.buying_pools.status})`,
+        409,
+        'INVALID_POOL_STATUS'
+      );
+    }
+
+    const current = order.delivery_status;
+    if (normalizedStatus === current) {
+      return res.status(200).json({
+        success: true,
+        data: orderPayload(order),
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    if (normalizedStatus === DELIVERY_STATUSES.DISPATCHED) {
+      if (!isSupplier) {
+        throw new AppError('Only the pool supplier can mark an order dispatched.', 403, 'FORBIDDEN');
+      }
+      if (current !== DELIVERY_STATUSES.PENDING) {
+        throw new AppError(
+          `Invalid delivery transition: ${current} -> ${normalizedStatus}`,
+          409,
+          'INVALID_DELIVERY_TRANSITION'
+        );
+      }
+      // Unpaid goods do not leave the warehouse: the kitchen's money is what
+      // makes the pledge real, so dispatch is refused until payment is PAID.
+      if (order.payment_status !== PAYMENT_STATUSES.PAID) {
+        throw new AppError(
+          `This order is ${order.payment_status}. A kitchen must be paid up before its goods are dispatched.`,
+          409,
+          'PAYMENT_REQUIRED'
+        );
+      }
+    }
+
+    if (normalizedStatus === DELIVERY_STATUSES.RECEIVED) {
+      if (!isOwner) {
+        throw new AppError('Only the kitchen that placed the order can confirm receipt.', 403, 'FORBIDDEN');
+      }
+      if (current !== DELIVERY_STATUSES.DISPATCHED) {
+        throw new AppError(
+          `Invalid delivery transition: ${current} -> ${normalizedStatus}`,
+          409,
+          'INVALID_DELIVERY_TRANSITION'
+        );
+      }
+    }
+
+    const data = { delivery_status: normalizedStatus };
+    if (normalizedStatus === DELIVERY_STATUSES.DISPATCHED) {
+      data.dispatched_at = order.dispatched_at || new Date();
+    }
+    if (normalizedStatus === DELIVERY_STATUSES.RECEIVED) {
+      data.received_at = new Date();
+    }
+
+    const updated = await prisma.micro_orders.update({
+      where: { order_id: id },
+      data
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: orderPayload(updated),
       timestamp: new Date().toISOString()
     });
   } catch (err) {
@@ -444,5 +808,7 @@ module.exports = {
   placeOrder,
   getMyOrders,
   getPoolOrders,
-  updatePaymentStatus
+  createPaymentIntent,
+  updatePaymentStatus,
+  updateDeliveryStatus
 };

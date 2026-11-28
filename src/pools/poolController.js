@@ -5,8 +5,8 @@
 //
 // Viva Note: A pool points at a supplier_catalogue row, not at a product.
 // That single FK is what gives the pool its supplier, product, unit price and
-// MOQ; target_moq is copied from min_order_qty at creation time as a snapshot
-// so later catalogue edits cannot rewrite an existing pool's target.
+// MOQ; target_moq and unit_price are copied from the offer at creation time as
+// snapshots so later catalogue edits cannot rewrite an existing pool's terms.
 // ============================================================================
 
 const crypto = require('crypto');
@@ -37,7 +37,8 @@ function formatPoolRow(row) {
       companyName: row.supplier_catalogue.suppliers.company_name
     },
     catalogueId: row.catalogue_id,
-    pricePerUnit: Number(row.supplier_catalogue.price_per_unit),
+    // Snapshot taken at pool creation, not the offer's live price.
+    pricePerUnit: Number(row.unit_price),
     targetMoq,
     currentQty,
     progressPercentage: lifecycle.progressPercentage(currentQty, targetMoq),
@@ -83,6 +84,7 @@ const POOL_INCLUDE = {
  * Supplier-only. Opens a new pool for one of the company's catalogue offers.
  *
  * Request: { catalogueId, latitude, longitude, durationDays? , expirationTime? }
+ * unit_price is copied from the offer at creation, alongside target_moq.
  */
 async function createPool(req, res, next) {
   try {
@@ -149,8 +151,8 @@ async function createPool(req, res, next) {
     const expiresAtEpoch = Math.floor(expiresAt.getTime() / 1000);
 
     await prisma.$executeRaw`
-      INSERT INTO buying_pools (pool_id, catalogue_id, geographic_zone, status, current_qty, target_moq, expiration_time)
-      VALUES (${poolId}, ${catalogueId}, ST_GeomFromText(${pointWkt}, 4326), 'ACTIVE', 0.00, ${offer.min_order_qty}, FROM_UNIXTIME(${expiresAtEpoch}))
+      INSERT INTO buying_pools (pool_id, catalogue_id, geographic_zone, status, current_qty, target_moq, unit_price, expiration_time)
+      VALUES (${poolId}, ${catalogueId}, ST_GeomFromText(${pointWkt}, 4326), 'ACTIVE', 0.00, ${offer.min_order_qty}, ${offer.price_per_unit}, FROM_UNIXTIME(${expiresAtEpoch}))
     `;
 
     return res.status(201).json({
@@ -168,8 +170,8 @@ async function createPool(req, res, next) {
           supplierId: supplier.supplier_id,
           companyName: supplier.company_name
         },
+        // Snapshots, not live reads: later catalogue edits do not change this pool.
         pricePerUnit: Number(offer.price_per_unit),
-        // Snapshot, not a live read: later catalogue edits do not change this pool.
         targetMoq: Number(offer.min_order_qty),
         currentQty: 0,
         progressPercentage: 0,
@@ -270,22 +272,81 @@ async function getPoolById(req, res, next) {
 
     await attachExpirationEpochs([pool]);
 
-    const orders = pool.micro_orders.map((o) => ({
-      orderId: o.order_id,
-      restaurantId: o.restaurant_id,
-      restaurantName: o.restaurants ? o.restaurants.business_name : undefined,
-      requestedQty: Number(o.requested_qty),
-      pledgedAmount: Number(o.pledged_amount),
-      paymentStatus: o.payment_status,
-      createdAt: o.created_at
-    }));
+    // Optional viewer position, so the detail view can show "4.5 km away" and
+    // disable pledging outside the 5 km zone before the order is attempted.
+    const queryLatitude = req.query.latitude !== undefined ? req.query.latitude : req.query.lat;
+    const queryLongitude = req.query.longitude !== undefined ? req.query.longitude : req.query.lng;
+    let distanceMeters = null;
+
+    if (queryLatitude !== undefined && queryLongitude !== undefined) {
+      const coordCheck = validateCoordinates(queryLatitude, queryLongitude);
+      if (!coordCheck.valid) {
+        throw new AppError(coordCheck.error, 400, 'INVALID_COORDINATES');
+      }
+      const pointWkt = formatPointWKT(coordCheck.lng, coordCheck.lat);
+      const rows = await prisma.$queryRaw`
+        SELECT ROUND(ST_Distance_Sphere(ST_GeomFromText(${pointWkt}, 4326), geographic_zone), 1) AS distanceMeters
+        FROM buying_pools
+        WHERE pool_id = ${id}
+      `;
+      distanceMeters = rows.length > 0 ? Number(rows[0].distanceMeters) : null;
+    }
+
+    // Micro-orders name the other kitchens and expose their payment and
+    // delivery state. Only the pool's supplier and kitchens that actually
+    // pledged may read them; everyone else still sees the aggregate progress.
+    let canSeeOrders = false;
+    if (req.user) {
+      if (req.user.roles.includes('supplier')) {
+        const supplierProfile = await prisma.suppliers.findFirst({
+          where: { user_id: req.user.userId },
+          select: { supplier_id: true }
+        });
+        canSeeOrders = Boolean(supplierProfile)
+          && supplierProfile.supplier_id === pool.supplier_catalogue.suppliers.supplier_id;
+      }
+
+      if (!canSeeOrders) {
+        const ownRestaurants = await prisma.restaurants.findMany({
+          where: { owner_id: req.user.userId },
+          select: { restaurant_id: true }
+        });
+        if (ownRestaurants.length > 0) {
+          const participation = await prisma.micro_orders.findFirst({
+            where: {
+              pool_id: id,
+              restaurant_id: { in: ownRestaurants.map((r) => r.restaurant_id) }
+            },
+            select: { order_id: true }
+          });
+          canSeeOrders = Boolean(participation);
+        }
+      }
+    }
+
+    const orders = canSeeOrders
+      ? pool.micro_orders.map((o) => ({
+        orderId: o.order_id,
+        restaurantId: o.restaurant_id,
+        restaurantName: o.restaurants ? o.restaurants.business_name : undefined,
+        requestedQty: Number(o.requested_qty),
+        pledgedAmount: Number(o.pledged_amount),
+        paymentStatus: o.payment_status,
+        paymentReference: o.payment_reference || null,
+        deliveryStatus: o.delivery_status,
+        createdAt: o.created_at,
+        paidAt: o.paid_at || null,
+        dispatchedAt: o.dispatched_at || null,
+        receivedAt: o.received_at || null
+      }))
+      : [];
 
     return res.status(200).json({
       success: true,
       data: {
-        ...formatPoolRow(pool),
+        ...formatPoolRow({ ...pool, distance_meters: distanceMeters }),
         supplierContactEmail: pool.supplier_catalogue.suppliers.contact_email,
-        participantCount: orders.length,
+        participantCount: pool.micro_orders.length,
         orders
       },
       timestamp: new Date().toISOString()
@@ -295,8 +356,68 @@ async function getPoolById(req, res, next) {
   }
 }
 
+/**
+ * POST /api/pools/:id/cancel
+ * Supplier-only. Withdraws an ACTIVE pool before it fulfils.
+ * FULFILLED/EXPIRED pools cannot be cancelled; CANCELLED is terminal.
+ */
+async function cancelPool(req, res, next) {
+  try {
+    const { id } = req.params;
+
+    await lifecycle.expireStalePools(prisma);
+
+    const supplier = await prisma.suppliers.findFirst({ where: { user_id: req.user.userId } });
+    if (!supplier) {
+      throw new AppError(
+        'No supplier profile is linked to this account. Create a supplier profile first.',
+        404,
+        'SUPPLIER_PROFILE_REQUIRED'
+      );
+    }
+
+    const pool = await prisma.buying_pools.findUnique({
+      where: { pool_id: id },
+      include: POOL_INCLUDE
+    });
+
+    if (!pool) {
+      throw new AppError('Buying pool not found', 404, 'POOL_NOT_FOUND');
+    }
+    if (pool.supplier_catalogue.supplier_id !== supplier.supplier_id) {
+      throw new AppError('You can only cancel your own pools', 403, 'FORBIDDEN');
+    }
+    if (pool.status !== lifecycle.POOL_STATUSES.ACTIVE) {
+      throw new AppError(
+        `Only ACTIVE pools can be cancelled (this pool is ${pool.status})`,
+        409,
+        'INVALID_POOL_STATUS'
+      );
+    }
+
+    lifecycle.assertTransition(pool.status, lifecycle.POOL_STATUSES.CANCELLED);
+
+    const updated = await prisma.buying_pools.update({
+      where: { pool_id: id },
+      data: { status: lifecycle.POOL_STATUSES.CANCELLED },
+      include: POOL_INCLUDE
+    });
+
+    await attachExpirationEpochs([updated]);
+
+    return res.status(200).json({
+      success: true,
+      data: formatPoolRow(updated),
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 module.exports = {
   createPool,
+  cancelPool,
   listPools,
   getPoolById,
   formatPoolRow

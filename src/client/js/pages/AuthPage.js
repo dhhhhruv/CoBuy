@@ -7,6 +7,16 @@
 import { api } from '../api/client.js';
 import { store } from '../state.js';
 import { showToast } from '../components/Toast.js';
+import { escapeHtml } from '../utils/html.js';
+
+const GOOGLE_ICON = `
+  <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true" style="flex: 0 0 auto;">
+    <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.4 0 24 0 14.6 0 6.4 5.4 2.5 13.2l7.9 6.2C12.3 13.4 17.7 9.5 24 9.5z"/>
+    <path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.2-.4-4.7H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.7 6c4.5-4.2 7-10.3 7-17.5z"/>
+    <path fill="#FBBC05" d="M10.4 28.6c-.5-1.4-.8-2.9-.8-4.6s.3-3.2.8-4.6l-7.9-6.2C.9 16.3 0 20 0 24s.9 7.7 2.5 10.8l7.9-6.2z"/>
+    <path fill="#34A853" d="M24 48c6.4 0 11.8-2.1 15.8-5.8l-7.7-6c-2.1 1.4-4.9 2.3-8.1 2.3-6.3 0-11.7-3.9-13.6-9.9l-7.9 6.2C6.4 42.6 14.6 48 24 48z"/>
+  </svg>
+`;
 
 export function renderAuthPage() {
   if (store.user) {
@@ -16,7 +26,7 @@ export function renderAuthPage() {
         <div class="card" style="padding: 2.25rem; text-align: center;">
           <h1 style="font-size: 1.5rem; font-weight: 800; margin-bottom: 0.5rem;">Already signed in</h1>
           <p style="color: var(--text-2);">
-            You are signed in as <strong>${store.user.username || store.user.email}</strong>.
+            You are signed in as <strong>${escapeHtml(store.user.username || store.user.email)}</strong>.
           </p>
           <div style="display: flex; gap: 0.75rem; justify-content: center; margin-top: 1.5rem;">
             <a href="#${home}" class="btn btn-primary">Continue</a>
@@ -31,7 +41,7 @@ export function renderAuthPage() {
     <div class="container" style="max-width: 500px; padding-top: 2rem;">
       <div class="card" style="padding: 2.25rem;">
         <div style="text-align: center; margin-bottom: 2rem;">
-          <h1 style="font-size: 1.75rem; font-weight: 800; color: var(--text);">
+          <h1 class="page-title">
             Welcome to CoBuy
           </h1>
           <p style="color: var(--text-2); font-size: 0.9rem; margin-top: 0.5rem;">
@@ -49,6 +59,24 @@ export function renderAuthPage() {
         </div>
 
         <div id="auth-alert" class="form-alert" style="display: none;"></div>
+
+        <div style="margin-bottom: 1.5rem;">
+          <label class="form-label" for="oauth-role">I am signing in as</label>
+          <select id="oauth-role" class="form-control" style="margin-bottom: 0.75rem;">
+            <option value="restaurant_owner">Cloud Kitchen — buy pooled stock</option>
+            <option value="supplier">Wholesale Supplier — sell &amp; open pools</option>
+          </select>
+
+          <button type="button" id="btn-google" class="btn btn-google">
+            ${GOOGLE_ICON}
+            <span>Continue with Google</span>
+          </button>
+          <p class="form-help" style="margin-top: 0.5rem; text-align: center;">
+            One tap, no password to remember. We only receive your verified name and email.
+          </p>
+        </div>
+
+        <div class="auth-divider"><span>or continue with email</span></div>
 
         <form id="form-login">
           <div class="form-group">
@@ -130,6 +158,7 @@ export function bindAuthEvents(router) {
   const formLogin = document.getElementById('form-login');
   const formRegister = document.getElementById('form-register');
   const alertBox = document.getElementById('auth-alert');
+  const googleButton = document.getElementById('btn-google');
 
   function showAlert(message, isError = true) {
     if (!alertBox) return;
@@ -155,6 +184,34 @@ export function bindAuthEvents(router) {
 
   tabLogin?.addEventListener('click', () => activateTab('login'));
   tabRegister?.addEventListener('click', () => activateTab('register'));
+
+  // A failed Google sign-in comes back as ?oauthMessage=... on this route.
+  const hashQuery = new URLSearchParams((window.location.hash.split('?')[1] || ''));
+  if (hashQuery.get('oauthMessage')) {
+    showAlert(`${hashQuery.get('oauthMessage')} (${hashQuery.get('oauthError') || 'OAUTH_ERROR'})`);
+  }
+
+  googleButton?.addEventListener('click', async () => {
+    hideAlert();
+    const role = document.getElementById('oauth-role')?.value || 'restaurant_owner';
+    const original = googleButton.innerHTML;
+    googleButton.disabled = true;
+    googleButton.innerHTML = `${GOOGLE_ICON}<span>Redirecting to Google…</span>`;
+
+    try {
+      const authorizationUrl = await api.startGoogleOAuth(role);
+      window.location.href = authorizationUrl;
+    } catch (error) {
+      // e.g. OAUTH_NOT_CONFIGURED while the Google client ID is unset.
+      showAlert(
+        error.code === 'OAUTH_NOT_CONFIGURED'
+          ? 'Google sign-in is not configured on this server yet. Set OAUTH_GOOGLE_CLIENT_ID and OAUTH_GOOGLE_CLIENT_SECRET, then restart the API. You can still use email and password.'
+          : (error.message || 'Could not start Google sign-in.')
+      );
+      googleButton.disabled = false;
+      googleButton.innerHTML = original;
+    }
+  });
 
   async function signIn(email, password) {
     const data = await api.login(email, password);

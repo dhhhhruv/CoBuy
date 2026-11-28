@@ -7,6 +7,8 @@
 import { api } from '../api/client.js';
 import { store } from '../state.js';
 import { showToast, showError } from '../components/Toast.js';
+import { renderLocationPicker, mountLocationPicker } from '../components/LocationPicker.js';
+import { escapeHtml } from '../utils/html.js';
 
 export async function renderKitchenProfilePage() {
   const restaurants = await api.getMyRestaurants();
@@ -42,13 +44,13 @@ export async function renderKitchenProfilePage() {
           <div class="form-group">
             <label class="form-label" for="kitchen-name">Kitchen Business Name</label>
             <input type="text" id="kitchen-name" class="form-control" required
-                   value="${existing?.businessName || 'Kitchen ' + (store.user?.username || '')}">
+                   value="${escapeHtml(existing?.businessName || 'Kitchen ' + (store.user?.username || ''))}">
           </div>
 
           <div class="form-group">
             <label class="form-label" for="kitchen-address">Physical Kitchen Address</label>
             <input type="text" id="kitchen-address" class="form-control" required
-                   value="${existing?.addressText || store.location.address}">
+                   value="${escapeHtml(existing?.addressText || store.location.address)}">
           </div>
 
           <div class="form-group">
@@ -58,25 +60,29 @@ export async function renderKitchenProfilePage() {
             <span class="form-help">Stored for reporting only; no payment gateway is connected.</span>
           </div>
 
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label" for="kitchen-lat">Latitude (WGS 84)</label>
-              <input type="number" step="0.000001" id="kitchen-lat" class="form-control" value="${lat}" required>
-              <span class="form-help">MySQL POINT SRID 4326</span>
-            </div>
+          ${renderLocationPicker({
+            id: 'kitchen-location',
+            lat,
+            lng,
+            label: 'Where is your kitchen?'
+          })}
 
-            <div class="form-group">
-              <label class="form-label" for="kitchen-lng">Longitude (WGS 84)</label>
-              <input type="number" step="0.000001" id="kitchen-lng" class="form-control" value="${lng}" required>
-              <span class="form-help">MySQL POINT SRID 4326</span>
+          <details style="margin-bottom: 1.5rem;">
+            <summary style="cursor: pointer; font-size: 0.82rem; color: var(--text-2);">
+              Advanced: exact coordinates (auto-filled from the map)
+            </summary>
+            <div class="form-row" style="margin-top: 0.75rem;">
+              <div class="form-group">
+                <label class="form-label" for="kitchen-lat">Latitude (WGS 84)</label>
+                <input type="number" step="0.000001" id="kitchen-lat" class="form-control" value="${lat}" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="kitchen-lng">Longitude (WGS 84)</label>
+                <input type="number" step="0.000001" id="kitchen-lng" class="form-control" value="${lng}" required>
+              </div>
             </div>
-          </div>
-
-          <div style="background-color: var(--bg); padding: 1rem; border-radius: var(--radius-card); margin-bottom: 1.5rem; font-size: 0.85rem;">
-            <strong>Viva Engineering Note:</strong> Coordinates are saved using MySQL's spatial <code>POINT SRID 4326</code>.
-            Proximity checks run on the database server using:
-            <code style="display: block; margin-top: 0.25rem;">ST_Distance_Sphere(restaurant.location_coord, pool.geographic_zone) &lt;= 5000</code>
-          </div>
+            <span class="form-help">Saved as MySQL <code>POINT SRID 4326</code>; proximity uses <code>ST_Distance_Sphere</code>.</span>
+          </details>
 
           <div class="form-actions">
             ${existing ? '<button type="button" id="btn-delete-kitchen" class="btn btn-outline">Delete Profile</button>' : '<span></span>'}
@@ -94,6 +100,15 @@ export function bindKitchenProfileEvents(router) {
   const form = document.getElementById('form-kitchen-profile');
   const submit = document.getElementById('btn-save-kitchen');
   const deleteButton = document.getElementById('btn-delete-kitchen');
+
+  mountLocationPicker({
+    id: 'kitchen-location',
+    latInputId: 'kitchen-lat',
+    lngInputId: 'kitchen-lng',
+    addressInputId: 'kitchen-address'
+  });
+
+  const originalLabel = submit?.textContent;
 
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -122,7 +137,9 @@ export function bindKitchenProfileEvents(router) {
       showError(error);
     } finally {
       submit.disabled = false;
-      submit.textContent = 'Save Kitchen Changes';
+      // Restore whatever the button said on arrival: "Create Kitchen Profile"
+      // after a failed creation, not the update label.
+      submit.textContent = originalLabel || 'Save Kitchen Changes';
     }
   });
 

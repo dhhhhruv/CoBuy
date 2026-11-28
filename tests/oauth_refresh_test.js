@@ -209,6 +209,22 @@ async function runOAuthRefreshTests() {
     assert(forgedCallback.status !== 200, 'OIDC callback rejects a test_ authorization code');
     assert(!forgedCallback.body?.data, 'No tokens are issued for a test_ authorization code');
 
+    // A state the server never issued (well-formed, unsigned) must not be trusted.
+    const unsignedState = Buffer.from(JSON.stringify({ csrf: 'forged', role: 'supplier' })).toString('base64url');
+    const unsignedCallback = await request(
+      'GET',
+      `/api/users/oauth/callback?code=whatever_${timestamp}&state=${unsignedState}`
+    );
+    assert(unsignedCallback.status === 401, 'OIDC callback rejects a state the server did not issue');
+    assert(
+      unsignedCallback.body?.error?.code === 'INVALID_OAUTH_STATE',
+      'Rejected state reports INVALID_OAUTH_STATE'
+    );
+    assert(!unsignedCallback.body?.data, 'No tokens are issued for a forged state');
+
+    const noStateCallback = await request('GET', `/api/users/oauth/callback?code=whatever_${timestamp}`);
+    assert(noStateCallback.status === 401, 'OIDC callback requires the state it issued');
+
     const spaTokenRes = await request('POST', '/api/users/oauth/token', {
       code: `mock_spaclient_${timestamp}`,
       role: 'restaurant_owner'

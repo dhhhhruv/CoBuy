@@ -4,6 +4,8 @@
 // Purpose: Visualise how close a pool is to its Minimum Order Quantity.
 // ============================================================================
 
+import { escapeHtml } from '../utils/html.js';
+
 const fmtQty = (value) => Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const fmtPct = (value) => `${Math.min(100, Math.max(0, value)).toFixed(1)}%`;
 
@@ -32,13 +34,14 @@ export function renderMOQProgressBar({
   const pct = Math.min(100, rawPct);
   const met = target > 0 && current >= target;
   const remaining = Math.max(0, target - current);
-  const statusLabel = status || (met ? 'FULFILLED' : 'ACTIVE');
+  const statusLabel = escapeHtml(status || (met ? 'FULFILLED' : 'ACTIVE'));
+  const unitLabel = escapeHtml(unitOfMeasure);
 
   return `
     <div class="moq-progress-container">
       ${showLabels ? `
         <div class="moq-progress-header">
-          <span><strong>${fmtQty(current)}</strong> of ${fmtQty(target)} ${unitOfMeasure} pooled</span>
+          <span><strong>${fmtQty(current)}</strong> of ${fmtQty(target)} ${unitLabel} pooled</span>
           <span>${met ? 'MOQ met' : fmtPct(rawPct)}</span>
         </div>
       ` : ''}
@@ -56,7 +59,7 @@ export function renderMOQProgressBar({
           <span>
             ${met
               ? 'Wholesale MOQ unlocked'
-              : `Need ${fmtQty(remaining)} ${unitOfMeasure} more to unlock wholesale`}
+              : `Need ${fmtQty(remaining)} ${unitLabel} more to unlock wholesale`}
           </span>
           <span class="badge ${STATUS_CLASS[statusLabel] || 'badge'}">${statusLabel}</span>
         </div>

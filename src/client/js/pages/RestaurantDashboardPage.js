@@ -8,6 +8,7 @@ import { api } from '../api/client.js';
 import { store } from '../state.js';
 import { renderPoolCard } from '../components/PoolCard.js';
 import { renderMOQProgressBar } from '../components/MOQProgressBar.js';
+import { escapeHtml } from '../utils/html.js';
 
 export async function renderRestaurantDashboardPage() {
   const restaurants = await api.getMyRestaurants();
@@ -21,12 +22,13 @@ export async function renderRestaurantDashboardPage() {
     );
   }
 
-  const [activePools, fulfilledPools] = await Promise.all([
-    api.getNearbyPools(store.location.latitude, store.location.longitude, 5000, 'ACTIVE'),
+  const [pools, fulfilledPools] = await Promise.all([
+    api.getNearbyPools(store.location.latitude, store.location.longitude),
     api.getNearbyPools(store.location.latitude, store.location.longitude, 5000, 'FULFILLED')
   ]);
-  const pools = activePools;
+  const activePools = pools.filter((pool) => pool.status === 'ACTIVE');
   const orders = profile ? await api.getMyOrders() : [];
+  const locationAddress = escapeHtml(store.location.address);
   const pendingAmount = orders
     .filter((order) => order.paymentStatus === 'PENDING')
     .reduce((sum, order) => sum + Number(order.pledgedAmount || 0), 0);
@@ -50,9 +52,9 @@ export async function renderRestaurantDashboardPage() {
     <div class="container">
       <div style="display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 2rem;">
         <div>
-          <h1 style="font-size: 1.85rem; font-weight: 800;">Kitchen Procurement Dashboard</h1>
+          <h1 class="page-title">Kitchen Procurement Dashboard</h1>
           <p style="color: var(--text-2); margin-top: 0.25rem;">
-            ${profile ? `Location: <strong>${store.location.address}</strong>` : 'No kitchen profile yet'} · 5 km cluster active
+            ${profile ? `Location: <strong>${locationAddress}</strong>` : 'No kitchen profile yet'} · 5 km cluster active
           </p>
         </div>
         <a href="#/pools" class="btn btn-primary">Explore Available Pools →</a>

@@ -84,6 +84,8 @@ This document records all settled architectural, schema, and design decisions fo
 ## 6. Business Logic Rules (Cross-Area Alignment)
 - **Pledged Amount Formula:** `pledged_amount = requested_qty * price_per_unit`.
 - **Target MOQ Snapshot:** `buying_pools.target_moq` is copied from `supplier_catalogue.min_order_qty` at pool creation to preserve historical integrity even if the supplier later adjusts their catalogue minimum.
+- **Unit Price Snapshot:** `buying_pools.unit_price` is copied from `supplier_catalogue.price_per_unit` at pool creation, so every kitchen in a pool pays the price it was shown. `pledged_amount` uses that snapshot, never the offer's live price.
+- **Payment Gate:** `payment_status` may only become `PAID` once the pool is `FULFILLED`; an `ACTIVE`, `EXPIRED` or `CANCELLED` pool never charges a kitchen. This removes the need for a refund path for pools that never reach MOQ.
 - **Current Quantity Running Total:** `buying_pools.current_qty` is maintained as a running sum updated inside an atomic transaction when micro-orders are placed, avoiding repeated `SUM()` table scans.
 
 ## 7. Relational Model & The 8 Cardinalities (Day 14 Final Specification)
@@ -185,7 +187,7 @@ CoBuy's core model consists of the 8 procurement tables specified in the project
   - Standard Authorization Code grant requesting `openid email profile` scopes.
   - Supports Google Identity Services and generic OIDC providers.
   - **Just-In-Time (JIT) Provisioning:** Users signing in via OIDC are automatically provisioned in `users` and assigned their requested role in `user_roles` within an atomic transaction.
-  - **Offline / Viva Resilience:** Includes a deterministic mock OIDC mode (`/api/users/oauth/mock` and simulated callback) ensuring offline tests and viva presentations run reliably without depending on live external internet connectivity or Google Cloud secrets.
+  - **Offline / Viva Resilience (superseded):** An earlier deterministic mock OIDC mode (`/api/users/oauth/mock` and simulated callback) was removed before hosting: it let anyone mint a verified account from a caller-supplied email. OIDC now only accepts a real provider authorization code, and tests assert that mock/forged codes are rejected.
 
 ---
 
@@ -211,7 +213,39 @@ These close the open questions in section 2 of the 20-day plan.
 - **Clock rule:** all expiry comparisons use epoch seconds (`UNIX_TIMESTAMP`) against `Date.now()`, because MySQL returns `TIMESTAMP` values as local wall-clock time and Node reads the machine clock as UTC (a 5.5-hour skew on IST).
 
 ### 11.4 Decision 8: payment status (confirmation)
-- `payment_status` is `PENDING` or `PAID`, changed through `PATCH /api/orders/:id/payment` by the restaurant owner or the pool's supplier.
+- `payment_status` is `PENDING -> SUBMITTED -> PAID`.
+  - `SUBMITTED` — kitchen only, requires a UTR in `payment_reference`. The kitchen has paid in its own UPI app.
+  - `PAID` — `paid_at` is stamped; normally the supplier after verifying the credit.
+  - `PENDING` — supplier only, clears the reference for a transfer that never landed.
+- `SUBMITTED` and `PAID` both require the pool to be `FULFILLED` (`409 POOL_NOT_FULFILLED` otherwise), so a pool that expires or is cancelled can never collect money.
 - There is no gateway, refund or wallet movement; `wallet_balance` remains a stored figure only.
+
+### 11.5 Decision 9: delivery status (order-level)
+- `micro_orders.delivery_status` is `PENDING -> DISPATCHED -> RECEIVED`, enforced by the same kind of `CHECK` as `payment_status`, and each transition stamps `dispatched_at` / `received_at`.
+- `DISPATCHED` is supplier-only, `RECEIVED` is kitchen-only, both require the pool to be `FULFILLED`, and `RECEIVED` is terminal.
+- **Dispatch requires `PAID`.** `PENDING -> DISPATCHED` returns `409 PAYMENT_REQUIRED` for an unpaid order, so goods never leave against a pledge the kitchen has not settled. This is the enforcement that stops payment being optional.
+- **Why order-level, not pool-level:** kitchens receive goods separately and can confirm at different times; a single pool flag would let one kitchen speak for all of them.
+- **Why no separate DELIVERIES table:** the minimal model needs one state per micro-order; a delivery table only becomes necessary with partial shipments or multiple dispatch batches.
+
+### 11.6 Decision 10: UPI collection instead of a gateway
+- **Decision:** the server builds a UPI intent (`POST /api/orders/:id/payment-intent`) from `suppliers.upi_id`, the order's `pledged_amount` and a generated `COBUY…` transaction reference. The UI opens `tez://`, `phonepe://`, `paytmmp://` or the generic `upi://` chooser with the amount pre-filled; the kitchen then submits the UTR, and the supplier verifies it.
+- **Why not Razorpay/Stripe:** a real gateway needs KYC, a merchant account, webhooks, signature verification and a refund path — none of which can be demonstrated honestly inside this build. A spoofed “payment success” button would be worse than an explicit manual settlement.
+- **Why the server composes the link:** the payee VPA and amount come from the database, never from the client, so a tampered browser cannot redirect the money.
+- **Integrity model:** payment is a two-party fact (kitchen declares, supplier verifies), and dispatch is blocked until `PAID`. The UTR is the audit trail; the supplier can reopen an order as `PENDING` if the credit never arrives.
+- **Limitations:** no webhook confirmation, no automatic refund, no escrow; a kitchen can submit a reference that was never paid, and the supplier is the one who rejects it. A `PAYMENT_TRANSACTIONS` table is the documented extension point.
+
+### 11.7 Decision 11: milestone tracking, not live GPS
+- Each order exposes `created_at`, `paid_at`, `dispatched_at` and `received_at`, and the kitchen UI renders a five-step timeline derived from those columns plus the pool and delivery statuses.
+- **Why:** food-delivery apps feel familiar because the customer can see where an order stands. Live courier location would need a logistics provider, device GPS and a realtime feed; milestone timestamps give the same orientation with columns this schema already owns.
+- **Honest label:** the UI calls it order tracking and never implies live location.
+
+### 11.8 Defended design choices (not gaps)
+- **Pledges on dead pools stay attached.** `EXPIRED`/`CANCELLED` pools keep their micro-orders as an audit trail. Deleting them would erase liability history and break the `UNIQUE(pool_id, restaurant_id)` identity. The UI labels the pool state; no payment is possible because payment requires `FULFILLED`.
+- **Pools never merge across companies.** Each pool points at exactly one `supplier_catalogue` row, so price, MOQ and supplier are unambiguous. Merging suppliers would require splitting one pool's quantity across companies, which breaks the single-snapshot `unit_price` and one-supplier dispatch model.
+- **A kitchen can join two pools for the same product.** `UNIQUE` is `(pool_id, restaurant_id)`, not `(product, restaurant)`. Different suppliers run competing pools; a kitchen may hedge across them. The cheapest-near-me view exists to make that choice visible.
+- **One order per kitchen per pool, and pledges are final.** Edits would require decrementing `current_qty` and possibly reopening a `FULFILLED` pool, all inside the same row-lock transaction. The simpler, auditable rule is one immutable pledge; a kitchen that needs a different quantity joins a different pool.
+- **Pool participation is private to its participants.** `GET /api/orders/pool/:poolId` and the `orders` array of `GET /api/pools/:id` are returned only to the pool's supplier or a kitchen that actually pledged into that pool. Before this rule, any authenticated kitchen could pass a pool id and read every participant's quantity, payment state and delivery state. Aggregate progress stays public so discovery still works.
+- **Known limitations (not implemented):** notifications (email/SMS/in-app), a real payment gateway/webhooks, automated refunds or payouts, and live courier GPS. Payment and delivery are recorded state transitions, not processed money or logistics.
+- **Overfill never makes a kitchen sacrifice its order.** If the MOQ is 50 crates and a kitchen needs 51, the pledge is accepted whole, the pool becomes `FULFILLED`, and the supplier fulfils 51. The MOQ is a minimum, not a cap; the alternative (trimming someone's order or rejecting the last kitchen by arrival time) makes the outcome depend on timing and silently breaks the quantity a kitchen actually needs.
 
 ---

@@ -289,20 +289,109 @@ async function runNegativeTests() {
     assert(invalidPayStatus.status === 400, 'Invalid payment status value rejected with HTTP 400');
     assert(invalidPayStatus.body.error.code === 'INVALID_PAYMENT_STATUS', 'Code is INVALID_PAYMENT_STATUS');
 
-    // Positive: Order owner transitions PENDING -> PAID
+    // Negative: Payment cannot be recorded while the pool is still ACTIVE.
     const payRes = await request(
       'PATCH',
       `/api/orders/${orderId}/payment`,
       { paymentStatus: 'PAID' },
       kitchenToken
     );
-    assert(payRes.status === 200, 'Payment status updated to PAID successfully (HTTP 200)');
-    assert(payRes.body.data.paymentStatus === 'PAID', 'Updated order has paymentStatus: PAID');
+    assert(payRes.status === 409, 'Paying into a non-FULFILLED pool rejected with HTTP 409');
+    assert(payRes.body.error.code === 'POOL_NOT_FULFILLED', 'Error code is POOL_NOT_FULFILLED');
 
-    // Verify in order history
+    // The refusal must leave the order untouched.
     const historyAfterPay = await request('GET', '/api/orders/my', null, kitchenToken);
     const updatedHistoryOrder = historyAfterPay.body.data.find((o) => o.orderId === orderId);
-    assert(updatedHistoryOrder.paymentStatus === 'PAID', 'Order history reflects settled PAID status');
+    assert(updatedHistoryOrder.paymentStatus === 'PENDING', 'Order stays PENDING after the refused payment');
+
+    // ------------------------------------------------------------------------
+    // TEST SUITE 7: Order privacy, quantity precision & product limits
+    // ------------------------------------------------------------------------
+    console.log('\n--- 7. Testing Order Privacy & Input Precision ---');
+
+    const zeroQty = await request(
+      'POST',
+      '/api/orders',
+      { poolId: targetPoolId, restaurantId, requestedQty: 0 },
+      kitchenToken
+    );
+    assert(
+      zeroQty.status === 400 && zeroQty.body.error.code === 'INVALID_QUANTITY',
+      'requestedQty 0 returns INVALID_QUANTITY, not INVALID_INPUT'
+    );
+
+    const threeDecimals = await request(
+      'POST',
+      '/api/orders',
+      { poolId: targetPoolId, restaurantId, requestedQty: 10.125 },
+      kitchenToken
+    );
+    assert(
+      threeDecimals.status === 400 && threeDecimals.body.error.code === 'INVALID_QUANTITY',
+      'A quantity with 3 decimal places is rejected instead of drifting current_qty'
+    );
+
+    // A second kitchen with its own profile but no pledge in this pool.
+    const outsiderUser = {
+      username: `k_out_${timestamp}`,
+      email: `outsider_${timestamp}@cobuy.test`,
+      password: 'password123',
+      roles: ['restaurant_owner']
+    };
+    await request('POST', '/api/users/register', outsiderUser);
+    const outsiderLogin = await request('POST', '/api/users/login', {
+      email: outsiderUser.email,
+      password: outsiderUser.password
+    });
+    const outsiderToken = outsiderLogin.body.data.token;
+    await request(
+      'POST',
+      '/api/restaurants',
+      { businessName: `Outsider ${timestamp}`, latitude: 12.9352, longitude: 77.6245 },
+      outsiderToken
+    );
+
+    const participantView = await request('GET', `/api/orders/pool/${targetPoolId}`, null, kitchenToken);
+    assert(participantView.status === 200, 'A participating kitchen can read its pool order list');
+
+    const outsiderView = await request('GET', `/api/orders/pool/${targetPoolId}`, null, outsiderToken);
+    assert(
+      outsiderView.status === 403 && outsiderView.body.error.code === 'FORBIDDEN',
+      'A non-participating kitchen cannot read another pool\'s orders (HTTP 403)'
+    );
+
+    const anonymousPool = await request('GET', `/api/pools/${targetPoolId}`);
+    assert(
+      anonymousPool.status === 200
+        && Array.isArray(anonymousPool.body.data.orders)
+        && anonymousPool.body.data.orders.length === 0,
+      'Anonymous pool detail hides the micro-order list'
+    );
+    assert(anonymousPool.body.data.participantCount >= 1, 'Anonymous pool detail still reports the participant count');
+
+    const tooLongName = await request(
+      'POST',
+      '/api/products',
+      { productName: 'X'.repeat(120), unitOfMeasure: 'kg' },
+      supplierToken
+    );
+    assert(tooLongName.status === 400, 'A product name over 100 characters is rejected with 400');
+
+    const okProduct = await request(
+      'POST',
+      '/api/products',
+      { productName: `Precision Item ${timestamp}`, unitOfMeasure: 'kg' },
+      supplierToken
+    );
+    assert(okProduct.status === 201, 'Supplier can add a base product');
+
+    const patchLongName = await request(
+      'PATCH',
+      `/api/products/${okProduct.body.data.productId}`,
+      { productName: 'Y'.repeat(120) },
+      supplierToken
+    );
+    assert(patchLongName.status === 400, 'PATCH enforces the same 100-character product name limit');
 
     console.log('\n🎉 ALL NEGATIVE, SECURITY & VALIDATION TESTS PASSED 100%!\n');
   } finally {

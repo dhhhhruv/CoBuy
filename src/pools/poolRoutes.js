@@ -40,6 +40,12 @@ router.get('/nearby', optionalAuthenticate, (req, res, next) => {
 router.post('/', authenticate, requireRole(['supplier']), poolController.createPool);
 
 /**
+ * POST /api/pools/:id/cancel
+ * Supplier-only withdrawal of an ACTIVE pool.
+ */
+router.post('/:id/cancel', authenticate, requireRole(['supplier']), poolController.cancelPool);
+
+/**
  * GET /api/pools
  * Listing with optional status/supplier/catalogue filters. Location filters
  * switch the response to distance-aware discovery.

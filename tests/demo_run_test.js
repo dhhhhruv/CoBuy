@@ -46,6 +46,7 @@ async function run() {
     const supplierProfile = await createSupplier(baseUrl, supplier.token, {
       companyName: 'Fresh Foods',
       contactEmail: `freshfoods_${ts}@example.com`,
+      upiId: 'freshfoods@okicici',
       latitude: DOMLUR.lat,
       longitude: DOMLUR.lng
     });
@@ -105,7 +106,7 @@ async function run() {
       orderIds[spec.key] = order.body.data.orderId;
     }
 
-    const detail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`);
+    const detail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`, null, kitchens.A.token);
     const state = detail.body.data;
     assert(state.currentQty === 500, 'Aggregate reaches exactly 500 kg');
     assert(state.progressPercentage === 100, 'Progress bar reads 100%');
@@ -134,7 +135,7 @@ async function run() {
       assert(paid.status === 200 && paid.body.data.paymentStatus === 'PAID', `Kitchen ${key} payment settled (PAID)`);
     }
 
-    const finalDetail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`);
+    const finalDetail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`, null, kitchens.A.token);
     const statuses = finalDetail.body.data.orders
       .map((o) => o.paymentStatus)
       .sort();
@@ -142,6 +143,117 @@ async function run() {
     assert(
       JSON.stringify(statuses) === JSON.stringify(['PAID', 'PAID', 'PENDING']),
       'Payments read PAID, PAID, PENDING'
+    );
+
+    // ------------------------------------------------------------------
+    console.log('--- 4a. UPI payment: intent, UTR submission, supplier verification ---');
+    const intent = await request(
+      baseUrl,
+      'POST',
+      `/api/orders/${orderIds.C}/payment-intent`,
+      null,
+      kitchens.C.token
+    );
+    assert(intent.status === 200, 'Kitchen C can request a payment intent (HTTP 200)');
+    assert(intent.body.data.amount === 3000, 'Intent charges exactly the pledged amount (Rs 3,000)');
+    assert(intent.body.data.payeeVpa === 'freshfoods@okicici', 'Payee is the supplier UPI VPA');
+    assert(
+      intent.body.data.apps.some((a) => a.uri.startsWith('tez://upi/pay?')),
+      'Google Pay deep link is composed by the server'
+    );
+
+    const foreignIntent = await request(
+      baseUrl,
+      'POST',
+      `/api/orders/${orderIds.C}/payment-intent`,
+      null,
+      kitchens.A.token
+    );
+    assert(foreignIntent.status === 403, 'Another kitchen cannot request this order\'s intent (HTTP 403)');
+
+    const unpaidDispatch = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.C}/delivery`, {
+      deliveryStatus: 'DISPATCHED'
+    }, supplier.token);
+    assert(
+      unpaidDispatch.status === 409 && unpaidDispatch.body.error.code === 'PAYMENT_REQUIRED',
+      'An unpaid order cannot be dispatched (HTTP 409 PAYMENT_REQUIRED)'
+    );
+
+    const badReference = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.C}/payment`, {
+      paymentStatus: 'SUBMITTED',
+      paymentReference: 'abc'
+    }, kitchens.C.token);
+    assert(
+      badReference.status === 400 && badReference.body.error.code === 'INVALID_PAYMENT_REFERENCE',
+      'A malformed UTR is rejected (HTTP 400)'
+    );
+
+    const submitted = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.C}/payment`, {
+      paymentStatus: 'SUBMITTED',
+      paymentReference: '412345678901'
+    }, kitchens.C.token);
+    assert(
+      submitted.status === 200 && submitted.body.data.paymentStatus === 'SUBMITTED',
+      'Kitchen C submits its UTR (SUBMITTED)'
+    );
+    assert(
+      submitted.body.data.paymentReference === '412345678901',
+      'The UTR is stored on the micro-order'
+    );
+
+    const stillUnpaidDispatch = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.C}/delivery`, {
+      deliveryStatus: 'DISPATCHED'
+    }, supplier.token);
+    assert(
+      stillUnpaidDispatch.status === 409 && stillUnpaidDispatch.body.error.code === 'PAYMENT_REQUIRED',
+      'SUBMITTED alone does not unlock dispatch; the supplier must verify first'
+    );
+
+    const verifiedPayment = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.C}/payment`, {
+      paymentStatus: 'PAID'
+    }, supplier.token);
+    assert(
+      verifiedPayment.status === 200 && verifiedPayment.body.data.paymentStatus === 'PAID',
+      'Supplier verifies the UTR and the order becomes PAID'
+    );
+    assert(Boolean(verifiedPayment.body.data.paidAt), 'paidAt is stamped when the payment settles');
+
+    // ------------------------------------------------------------------
+    console.log('--- 4b. Delivery: supplier dispatch, kitchen receipt ---');
+    const kitchenDispatch = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.A}/delivery`, {
+      deliveryStatus: 'DISPATCHED'
+    }, kitchens.A.token);
+    assert(kitchenDispatch.status === 403, 'Kitchen cannot mark its own order dispatched (HTTP 403)');
+
+    const dispatched = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.A}/delivery`, {
+      deliveryStatus: 'DISPATCHED'
+    }, supplier.token);
+    assert(
+      dispatched.status === 200 && dispatched.body.data.deliveryStatus === 'DISPATCHED',
+      'Supplier marks a fulfilled order DISPATCHED'
+    );
+
+    const supplierReceipt = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.A}/delivery`, {
+      deliveryStatus: 'RECEIVED'
+    }, supplier.token);
+    assert(supplierReceipt.status === 403, 'Supplier cannot confirm receipt for the kitchen (HTTP 403)');
+
+    const received = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.A}/delivery`, {
+      deliveryStatus: 'RECEIVED'
+    }, kitchens.A.token);
+    assert(
+      received.status === 200 && received.body.data.deliveryStatus === 'RECEIVED',
+      'Kitchen confirms receipt of the dispatched order'
+    );
+    assert(Boolean(dispatched.body.data.dispatchedAt), 'dispatch timestamp is recorded');
+    assert(Boolean(received.body.data.receivedAt), 'receipt timestamp is recorded');
+
+    const redispatch = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.A}/delivery`, {
+      deliveryStatus: 'DISPATCHED'
+    }, supplier.token);
+    assert(
+      redispatch.status === 409 && redispatch.body.error.code === 'INVALID_DELIVERY_TRANSITION',
+      'RECEIVED is terminal; re-dispatching is refused (HTTP 409)'
     );
 
     // ------------------------------------------------------------------
