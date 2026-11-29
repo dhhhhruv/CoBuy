@@ -20,7 +20,9 @@
     "test:aggregation": "node tests/aggregation_edge_test.js",
     "test:concurrency": "node tests/concurrency_test.js",
     "test:demo": "node tests/demo_run_test.js",
-    "test:all": "node tests/e2e_test.js && node tests/negative_tests.js && node tests/oauth_refresh_test.js && node tests/session_reuse_test.js && node tests/password_reset_test.js && node tests/profile_crud_test.js && node tests/catalogue_pool_test.js && node tests/aggregation_edge_test.js && node tests/concurrency_test.js && node tests/demo_run_test.js"
+    "test:upgrade": "node tests/upgrade_test.js",
+    "test:lifecycle": "node tests/pool_lifecycle_regression.js",
+    "test:all": "node tests/e2e_test.js && node tests/negative_tests.js && node tests/oauth_refresh_test.js && node tests/session_reuse_test.js && node tests/password_reset_test.js && node tests/profile_crud_test.js && node tests/catalogue_pool_test.js && node tests/aggregation_edge_test.js && node tests/concurrency_test.js && node tests/demo_run_test.js && node tests/pool_lifecycle_regression.js"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",

@@ -125,6 +125,8 @@ export async function renderPoolDetailPage(params) {
         </div>
 
         ${renderMOQProgressBar(pool)}
+        ${pool.minimumAtClose < pool.targetMoq ? `<p>Supplier accepts ${qty(pool.minimumAtClose)} ${pool.unitOfMeasure} at the deadline for the same unit price.</p>` : ''}
+        ${['CANCELLED','EXPIRED'].includes(pool.status) ? '<p>No payment due.</p>' : ''}
 
         <div class="grid-4" style="margin: 2rem 0; padding: 1.25rem; background: var(--bg); border-radius: var(--radius-card);">
           <div>
@@ -182,7 +184,7 @@ export async function renderPoolDetailPage(params) {
                     <td>₹${money(order.pledgedAmount)}</td>
                     <td>
                       <span class="badge ${order.paymentStatus === 'PAID' ? 'badge-status-paid' : order.paymentStatus === 'SUBMITTED' ? 'badge-status-active' : 'badge-status-pending'}">
-                        ${order.paymentStatus}
+                        ${order.paymentMode === 'DEMO' ? 'Demo · ' : ''}${order.paymentStatus}
                       </span>
                       ${order.paymentReference
                         ? `<div style="font-size: 0.68rem; color: var(--text-2); margin-top: 0.25rem;">UTR ${order.paymentReference}</div>`
@@ -201,9 +203,9 @@ export async function renderPoolDetailPage(params) {
                           : order.paymentStatus === 'SUBMITTED'
                             ? `<button class="btn btn-primary btn-sm btn-verify-payment" data-order-id="${order.orderId}">Verify Payment</button>
                                <div style="font-size: 0.7rem; color: var(--text-2); margin-top: 0.25rem;">UTR ${order.paymentReference || '—'}</div>`
-                            : pool.status === 'FULFILLED'
-                              ? `<button class="btn btn-outline btn-sm btn-mark-paid" data-order-id="${order.orderId}">Mark Paid</button>`
-                              : '<span style="color: var(--text-2); font-size: 0.78rem;">Unlocks at MOQ</span>'}
+                            : pool.status === 'FULFILLED' && order.paymentMode === 'DEMO'
+                              ? `<button class="btn btn-outline btn-sm btn-mark-paid" data-order-id="${order.orderId}">Record demo payment</button>`
+                              : `<span>${['EXPIRED','CANCELLED'].includes(pool.status) ? 'No payment due' : pool.status === 'FULFILLED' ? 'Awaiting transfer' : 'Awaiting fulfilment'}</span>`}
                         ${pool.status === 'FULFILLED' && order.deliveryStatus !== 'RECEIVED'
                           ? order.deliveryStatus === 'PENDING'
                             ? `<button class="btn btn-primary btn-sm btn-dispatch" data-order-id="${order.orderId}"
@@ -232,7 +234,7 @@ export async function renderPoolDetailPage(params) {
 
             <h2 style="font-size: 1.4rem; font-weight: 800; margin-bottom: 0.5rem;">Pledge Micro-Order</h2>
             <p style="color: var(--text-2); font-size: 0.875rem; margin-bottom: 1.5rem;">
-              Commit your kitchen's quantity. A pledge is final for this pool — one order per kitchen.
+              Review your quantity and total.
             </p>
 
             <form id="form-micro-order">
@@ -257,15 +259,14 @@ export async function renderPoolDetailPage(params) {
                   <span id="calc-total" style="color: var(--accent); font-size: 1.15rem;">₹0.00</span>
                 </div>
                 <div class="form-help" style="margin-top: 0.5rem;">
-                  <code>pledged_amount = requested_qty × price_per_unit</code>
+                  Pledge total
                 </div>
               </div>
 
               <label class="form-check" style="display: flex; gap: 0.6rem; align-items: flex-start; margin-bottom: 1.25rem; font-size: 0.85rem; line-height: 1.5;">
                 <input type="checkbox" id="confirm-final" style="margin-top: 0.2rem;" required>
                 <span>
-                  I understand this pledge is final: it cannot be edited or withdrawn, and it activates only if the
-                  pool reaches its MOQ before it closes.
+                  I confirm this quantity and total. <strong id="edit-terms" data-closes="${pool.expirationTime}" data-remaining="${pool.targetMoq - pool.currentQty}"></strong>
                 </span>
               </label>
 
@@ -325,6 +326,13 @@ export function bindPoolDetailEvents(params, router) {
 
   function refreshCalculation() {
     const value = parseFloat(qtyInput?.value) || 0;
+    const terms = document.getElementById('edit-terms');
+    if (terms) {
+      const deadline = Date.parse(terms.dataset.closes) - 30 * 60000;
+      terms.textContent = value >= Number(terms.dataset.remaining) || Date.now() >= deadline
+        ? 'This pledge will be final immediately.'
+        : 'Editable for up to 15 minutes, until the pool fills or the final 30 minutes begin.';
+    }
     if (calcQty) calcQty.textContent = `${value.toFixed(2)} ${unit}`;
     if (calcTotal) calcTotal.textContent = `₹${money(value * price)}`;
   }

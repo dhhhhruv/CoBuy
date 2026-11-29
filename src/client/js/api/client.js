@@ -53,6 +53,13 @@ function normalizeOrder(order, pool = null) {
   const product = pool?.product || {};
   return {
     orderId: order.orderId,
+    revision: order.revision,
+    editUntil: order.editUntil,
+    paymentMode: order.paymentMode,
+    supplierContactEmail: order.supplierContactEmail,
+    supplierContactPhone: order.supplierContactPhone,
+    kitchenContactEmail: order.kitchenContactEmail,
+    kitchenContactPhone: order.kitchenContactPhone,
     poolId: order.poolId,
     restaurantId: order.restaurantId,
     restaurantName: order.restaurantName || '',
@@ -91,6 +98,7 @@ function normalizePool(pool) {
     supplierName: supplier.companyName || pool.supplierName || '',
     pricePerUnit: num(pool.pricePerUnit),
     targetMoq: num(pool.targetMoq),
+    minimumAtClose: num(pool.minimumAtClose ?? pool.targetMoq),
     currentQty: num(pool.currentQty),
     progressPercentage: num(pool.progressPercentage),
     expirationTime: pool.expirationTime || null,
@@ -113,29 +121,31 @@ class ApiClient {
   }
 
   getToken() {
-    return localStorage.getItem('cobuy_token');
+    return sessionStorage.getItem('cobuy_access') || localStorage.getItem('cobuy_token');
   }
 
-  getRefreshToken() {
-    return localStorage.getItem('cobuy_refresh_token');
+  hasSession() {
+    return Boolean(localStorage.getItem('cobuy_session') || localStorage.getItem('cobuy_refresh_token'));
   }
 
-  setTokens({ token, accessToken, refreshToken } = {}) {
+  setTokens({ token, accessToken } = {}) {
     const access = accessToken || token;
-    if (access) localStorage.setItem('cobuy_token', access);
-    else if (access === null) localStorage.removeItem('cobuy_token');
-
-    if (refreshToken) localStorage.setItem('cobuy_refresh_token', refreshToken);
-    else if (refreshToken === null) localStorage.removeItem('cobuy_refresh_token');
+    if (!access) return;
+    sessionStorage.setItem('cobuy_access', access);
+    localStorage.setItem('cobuy_session', '1');
+    localStorage.removeItem('cobuy_token');
+    localStorage.removeItem('cobuy_refresh_token');
   }
 
   clearTokens() {
+    sessionStorage.removeItem('cobuy_access');
+    localStorage.removeItem('cobuy_session');
     localStorage.removeItem('cobuy_token');
     localStorage.removeItem('cobuy_refresh_token');
   }
 
   buildHeaders(withAuth = true) {
-    const headers = { 'Content-Type': 'application/json' };
+    const headers = { 'Content-Type': 'application/json', 'X-CoBuy-Session': 'browser' };
     const token = this.getToken();
     if (withAuth && token) headers.Authorization = `Bearer ${token}`;
     return headers;
@@ -169,7 +179,7 @@ class ApiClient {
       );
     }
 
-    if (response.status === 401 && auth && retry && this.getRefreshToken()) {
+    if (response.status === 401 && auth && retry && this.hasSession()) {
       const refreshed = await this.refreshSession();
       if (refreshed) {
         return this.request(path, { method, body, auth, retry: false });
@@ -203,35 +213,22 @@ class ApiClient {
   }
 
   async refreshSession() {
-    const refreshToken = this.getRefreshToken();
-    if (!refreshToken) return false;
-
-    try {
+    const rotate = async () => {
+      if (!this.hasSession()) return false;
+      const legacy = localStorage.getItem('cobuy_refresh_token');
       const response = await fetch(`${this.baseUrl}/api/users/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken })
+        method: 'POST', headers: this.buildHeaders(false),
+        body: JSON.stringify(legacy ? { refreshToken: legacy } : {})
       });
       if (!response.ok) {
-        // Another tab may have rotated this token a moment before us. The loser
-        // of that race must not clear the shared tokens: reuse whatever the
-        // winning tab has already stored and retry with its fresh access token.
-        const latestRefreshToken = this.getRefreshToken();
-        const latestAccessToken = this.getToken();
-        return Boolean(
-          latestAccessToken && latestRefreshToken && latestRefreshToken !== refreshToken
-        );
+        if ([400, 401].includes(response.status)) this.clearTokens();
+        return false;
       }
-
       const payload = await response.json();
-      this.setTokens({
-        accessToken: payload.data.accessToken || payload.data.token,
-        refreshToken: payload.data.refreshToken
-      });
+      this.setTokens(payload.data);
       return true;
-    } catch (error) {
-      return false;
-    }
+    };
+    return navigator.locks ? navigator.locks.request('cobuy-refresh', rotate) : rotate();
   }
 
   // --- Health ---------------------------------------------------------------
@@ -337,8 +334,8 @@ class ApiClient {
   }
 
   async logout() {
-    const refreshToken = this.getRefreshToken();
-    if (refreshToken) {
+    const refreshToken = localStorage.getItem('cobuy_refresh_token');
+    if (this.hasSession()) {
       try {
         await this.request('/api/users/logout', {
           method: 'POST',

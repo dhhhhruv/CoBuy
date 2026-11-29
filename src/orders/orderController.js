@@ -99,6 +99,39 @@ function orderPayload(order) {
   };
 }
 
+function parseQuantity(requestedQty) {
+  if (requestedQty === undefined || requestedQty === null || requestedQty === '') {
+    throw new AppError('poolId and requestedQty are required', 400, 'INVALID_INPUT');
+  }
+
+  // Number(true) is 1 and Number([5]) is 5; only an actual number or a numeric
+  // string is a quantity.
+  if (typeof requestedQty !== 'number' && typeof requestedQty !== 'string') {
+    throw new AppError('requestedQty must be a number', 400, 'INVALID_QUANTITY');
+  }
+
+  const rawQty = typeof requestedQty === 'string' ? Number(requestedQty.trim()) : requestedQty;
+  if (!Number.isFinite(rawQty) || rawQty <= 0) {
+    throw new AppError('requestedQty must be a positive number', 400, 'INVALID_QUANTITY');
+  }
+
+  if (rawQty > MAX_SINGLE_PLEDGE_QTY) {
+    throw new AppError(
+      `A single pledge cannot exceed ${MAX_SINGLE_PLEDGE_QTY} units.`,
+      400,
+      'QUANTITY_TOO_LARGE'
+    );
+  }
+
+  // DECIMAL(10,2) is the storage contract. Rejecting sub-cent precision keeps
+  // current_qty identical to SUM(requested_qty) instead of silently rounding
+  // one value and not the other.
+  if (Math.abs(rawQty * 100 - Math.round(rawQty * 100)) > 1e-9) {
+    throw new AppError('requestedQty supports at most 2 decimal places', 400, 'INVALID_QUANTITY');
+  }
+  return Math.round(rawQty * 100) / 100;
+}
+
 /**
  * POST /api/orders
  * Places a micro-order into an ACTIVE pool atomically inside an InnoDB transaction.
@@ -125,36 +158,7 @@ async function placeOrder(req, res, next) {
     await lifecycle.expireStalePools(prisma);
 
     // 1. Validation
-    if (requestedQty === undefined || requestedQty === null || requestedQty === '') {
-      throw new AppError('poolId and requestedQty are required', 400, 'INVALID_INPUT');
-    }
-
-    // Number(true) is 1 and Number([5]) is 5; only an actual number or a numeric
-    // string is a quantity.
-    if (typeof requestedQty !== 'number' && typeof requestedQty !== 'string') {
-      throw new AppError('requestedQty must be a number', 400, 'INVALID_QUANTITY');
-    }
-
-    const rawQty = typeof requestedQty === 'string' ? Number(requestedQty.trim()) : requestedQty;
-    if (!Number.isFinite(rawQty) || rawQty <= 0) {
-      throw new AppError('requestedQty must be a positive number', 400, 'INVALID_QUANTITY');
-    }
-
-    if (rawQty > MAX_SINGLE_PLEDGE_QTY) {
-      throw new AppError(
-        `A single pledge cannot exceed ${MAX_SINGLE_PLEDGE_QTY} units.`,
-        400,
-        'QUANTITY_TOO_LARGE'
-      );
-    }
-
-    // DECIMAL(10,2) is the storage contract. Rejecting sub-cent precision keeps
-    // current_qty identical to SUM(requested_qty) instead of silently rounding
-    // one value and not the other.
-    if (Math.abs(rawQty * 100 - Math.round(rawQty * 100)) > 1e-9) {
-      throw new AppError('requestedQty supports at most 2 decimal places', 400, 'INVALID_QUANTITY');
-    }
-    const qty = Math.round(rawQty * 100) / 100;
+    const qty = parseQuantity(requestedQty);
 
     // 2. Resolve Restaurant
     let targetRestaurant = null;
@@ -243,8 +247,8 @@ async function placeOrder(req, res, next) {
     // 5. Execute Atomic Transaction
     // unit_price is the pool's frozen snapshot, so a catalogue edit mid-pledge
     // cannot change what this kitchen is charged.
-    const unitPrice = Number(pool.unit_price);
-    const pledgedAmount = (qty * unitPrice).toFixed(2);
+    const pledgedAmount = pool.unit_price.times(qty).toFixed(2);
+    if (Number(pledgedAmount) > 99999999.99) throw new AppError('Pledge amount exceeds the supported range.', 400, 'INVALID_QUANTITY');
     const orderId = crypto.randomUUID();
 
     const result = await prisma.$transaction(async (tx) => {
@@ -279,7 +283,7 @@ async function placeOrder(req, res, next) {
 
       // Capacity ceiling, checked against the locked row so concurrent pledges
       // cannot collectively cross it.
-      if (newQty > targetMoq * MAX_OVERFILL_MULTIPLIER) {
+      if (newQty > targetMoq * MAX_OVERFILL_MULTIPLIER || newQty > 99999999.99) {
         throw new AppError(
           `This pledge would take the pool to ${newQty} against an MOQ of ${targetMoq}; ` +
           `the maximum this pool can hold is ${(targetMoq * MAX_OVERFILL_MULTIPLIER).toFixed(2)}.`,
@@ -303,7 +307,8 @@ async function placeOrder(req, res, next) {
           restaurant_id: targetRestaurant.restaurant_id,
           requested_qty: qty,
           pledged_amount: pledgedAmount,
-          payment_status: 'PENDING'
+          payment_status: 'PENDING',
+          payment_mode: collectionMode()
         }
       });
 
@@ -363,6 +368,7 @@ async function placeOrder(req, res, next) {
  */
 async function getMyOrders(req, res, next) {
   try {
+    await lifecycle.expireStalePools(prisma);
     const restaurants = await prisma.restaurants.findMany({
       where: { owner_id: req.user.userId },
       select: { restaurant_id: true }
@@ -391,7 +397,7 @@ async function getMyOrders(req, res, next) {
               include: {
                 products: true,
                 suppliers: {
-                  select: { company_name: true, contact_email: true }
+                  select: { company_name: true, contact_email: true, contact_phone: true }
                 }
               }
             }
@@ -424,6 +430,11 @@ async function getMyOrders(req, res, next) {
         poolCurrentQty: Number(o.buying_pools?.current_qty || 0),
         poolTargetMoq: Number(o.buying_pools?.target_moq || 0),
         poolExpirationTime: o.buying_pools?.expiration_time || null,
+        revision: o.revision,
+        editUntil: new Date(Math.min(o.created_at.getTime() + 15 * 60000, o.buying_pools.expiration_time.getTime() - 30 * 60000)).toISOString(),
+        paymentMode: o.payment_mode || (o.payment_status !== 'PENDING' ? 'LIVE' : collectionMode()),
+        supplierContactEmail: cat?.suppliers?.contact_email,
+        supplierContactPhone: cat?.suppliers?.contact_phone,
         createdAt: o.created_at
       };
     });
@@ -445,6 +456,7 @@ async function getMyOrders(req, res, next) {
  */
 async function getPoolOrders(req, res, next) {
   try {
+    await lifecycle.expireStalePools(prisma);
     const { poolId } = req.params;
 
     const pool = await prisma.buying_pools.findUnique({
@@ -470,6 +482,7 @@ async function getPoolOrders(req, res, next) {
     let allowed = false;
     let isPoolSupplier = false;
     let ownRestaurantIds = new Set();
+    let kitchenIds;
 
     if (req.user.roles.includes('supplier')) {
       const supplierProfile = await prisma.suppliers.findFirst({
@@ -485,6 +498,7 @@ async function getPoolOrders(req, res, next) {
         select: { restaurant_id: true }
       });
       ownRestaurantIds = new Set(ownRestaurants.map((r) => r.restaurant_id));
+      kitchenIds = [...ownRestaurantIds];
       if (ownRestaurants.length > 0) {
         const participation = await prisma.micro_orders.findFirst({
           where: {
@@ -506,7 +520,7 @@ async function getPoolOrders(req, res, next) {
     }
 
     const orders = await prisma.micro_orders.findMany({
-      where: { pool_id: poolId },
+      where: { pool_id: poolId, ...(kitchenIds ? { restaurant_id: { in: kitchenIds } } : {}) },
       include: {
         restaurants: {
           select: { business_name: true, address_text: true }
@@ -557,78 +571,45 @@ async function getPoolOrders(req, res, next) {
  * app deep links for this order's exact amount. Nothing is charged here: the
  * kitchen pays in its own UPI app and then submits the UTR.
  */
+function collectionMode() {
+  return process.env.PAYMENT_MODE === 'live' ? 'LIVE' : 'DEMO';
+}
+
+// Lock the order and both businesses while binding the payment instructions.
+// A later profile edit can suspend collection but cannot change an issued payee.
+async function issueInstructions(tx, id, userId) {
+  const [row] = await tx.$queryRaw`SELECT o.*, r.owner_id, r.verification_status AS kitchen_status,
+    p.status AS pool_status, s.company_name, s.upi_id, s.verification_status AS supplier_status, pr.product_name
+    FROM micro_orders o JOIN restaurants r ON r.restaurant_id = o.restaurant_id
+    JOIN buying_pools p ON p.pool_id = o.pool_id JOIN supplier_catalogue sc ON sc.catalogue_id = p.catalogue_id
+    JOIN suppliers s ON s.supplier_id = sc.supplier_id JOIN products pr ON pr.product_id = sc.product_id
+    WHERE o.order_id = ${id} FOR UPDATE`;
+  if (!row || row.owner_id !== userId) throw new AppError('Order unavailable.', row ? 403 : 404, 'ORDER_UNAVAILABLE');
+  if (row.pool_status !== 'FULFILLED') throw new AppError('Payment opens when the pool fulfils.', 409, 'POOL_NOT_FULFILLED');
+  if (row.payment_status !== 'PENDING') throw new AppError('Payment is already recorded.', 409, 'PAYMENT_RECORDED');
+  const mode = row.payment_mode || collectionMode();
+  if ([row.supplier_status, row.kitchen_status].includes('SUSPENDED')) throw new AppError('Collections are suspended.', 409, 'COLLECTION_SUSPENDED');
+  if (mode === 'LIVE' && (collectionMode() !== 'LIVE' || row.supplier_status !== 'VERIFIED' || row.kitchen_status !== 'VERIFIED' || !row.upi_id)) {
+    throw new AppError('Live payments require two verified businesses and an approved payee.', 409, 'VERIFICATION_REQUIRED');
+  }
+  if (mode === 'LIVE' && row.issued_payee && row.issued_payee !== row.upi_id) {
+    throw new AppError('The payee has changed. Contact the supplier for reconciliation.', 409, 'PAYEE_CHANGED');
+  }
+  const name = row.issued_name || row.company_name;
+  const payee = mode === 'LIVE' ? row.issued_payee || row.upi_id : null;
+  await tx.micro_orders.update({ where: { order_id: id }, data: { payment_mode: mode, issued_name: name, issued_payee: payee } });
+  const intent = mode === 'LIVE' ? buildUpiIntent({ order: row, supplier: { company_name: name, upi_id: payee }, productName: row.product_name }) : null;
+  return { orderId: id, mode, amount: Number(row.pledged_amount), currency: 'INR', payeeName: name, payeeVpa: payee,
+    note: intent?.note, transactionRef: intent?.transactionRef, upiUri: intent?.upiUri ?? null, apps: intent?.apps || [],
+    currentStatus: row.payment_status, paymentReference: row.payment_reference };
+}
+
 async function createPaymentIntent(req, res, next) {
   try {
-    const { id } = req.params;
-
-    const order = await prisma.micro_orders.findUnique({
-      where: { order_id: id },
-      include: {
-        restaurants: true,
-        buying_pools: {
-          include: {
-            supplier_catalogue: {
-              include: { suppliers: true, products: true }
-            }
-          }
-        }
-      }
-    });
-
-    if (!order) {
-      throw new AppError('Order not found', 404, 'ORDER_NOT_FOUND');
-    }
-    if (order.restaurants.owner_id !== req.user.userId) {
-      throw new AppError('Only the kitchen that placed this order can start its payment.', 403, 'FORBIDDEN');
-    }
-
-    const pool = order.buying_pools;
-    if (pool.status !== lifecycle.POOL_STATUSES.FULFILLED) {
-      throw new AppError(
-        `Payment unlocks once the pool reaches its MOQ (this pool is ${pool.status})`,
-        409,
-        'POOL_NOT_FULFILLED'
-      );
-    }
-    if (order.payment_status === PAYMENT_STATUSES.PAID) {
-      throw new AppError('This order is already paid.', 409, 'ALREADY_PAID');
-    }
-
-    const supplier = pool.supplier_catalogue.suppliers;
-    if (!supplier.upi_id) {
-      throw new AppError(
-        'This supplier has not added a UPI ID yet, so no payment can be collected. Ask them to add it under Supplier Profile.',
-        409,
-        'SUPPLIER_UPI_MISSING'
-      );
-    }
-
-    const intent = buildUpiIntent({
-      order,
-      supplier,
-      productName: pool.supplier_catalogue.products?.product_name
-    });
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        orderId: order.order_id,
-        amount: intent.amount,
-        currency: 'INR',
-        payeeName: intent.payeeName,
-        payeeVpa: intent.vpa,
-        note: intent.note,
-        transactionRef: intent.transactionRef,
-        upiUri: intent.upiUri,
-        apps: intent.apps,
-        currentStatus: order.payment_status,
-        paymentReference: order.payment_reference || null
-      },
-      timestamp: new Date().toISOString()
-    });
-  } catch (err) {
-    next(err);
-  }
+    await lifecycle.expireStalePools(prisma);
+    const data = await prisma.$transaction(tx => issueInstructions(tx, req.params.id, req.user.userId));
+    res.json({ success: true, data });
+  } catch (error) { next(error); }
 }
 
 /**
@@ -638,6 +619,7 @@ async function createPaymentIntent(req, res, next) {
  */
 async function updatePaymentStatus(req, res, next) {
   try {
+    await lifecycle.expireStalePools(prisma);
     const { id } = req.params;
     const { paymentStatus, paymentReference } = req.body;
 
@@ -699,7 +681,11 @@ async function updatePaymentStatus(req, res, next) {
         throw new AppError('Only the kitchen that placed the order can submit a payment reference.', 403, 'FORBIDDEN');
       }
 
-      const reference = String(paymentReference || '').trim().toUpperCase();
+      const simulate = req.body.simulate === true;
+      if (simulate && (order.payment_mode || collectionMode()) !== 'DEMO') {
+        throw new AppError('Live orders require a bank reference.', 400, 'INVALID_PAYMENT_REFERENCE');
+      }
+      const reference = simulate ? 'DEMO-' + id.replace(/-/g, '').toUpperCase() : String(paymentReference || '').trim().toUpperCase();
       if (!PAYMENT_REFERENCE_PATTERN.test(reference)) {
         throw new AppError(
           'Enter the UPI reference (UTR) from your payment app: 6-40 letters, digits or dashes.',
@@ -748,11 +734,26 @@ async function updatePaymentStatus(req, res, next) {
       data.payment_reference = null;
     }
 
+    if (order.delivery_status !== 'PENDING' && normalizedStatus !== order.payment_status) {
+      throw new AppError('A dispatched order cannot change payment state.', 409, 'ORDER_DISPATCHED');
+    }
+    if (normalizedStatus === 'SUBMITTED' && order.payment_status !== 'PENDING') throw new AppError('Payment already recorded.', 409, 'PAYMENT_RECORDED');
+    const mode = order.payment_mode || (order.payment_status === 'PENDING' ? collectionMode() : 'LIVE');
+    if (normalizedStatus === 'PAID' && mode === 'LIVE' && order.payment_status === 'PENDING') {
+      throw new AppError('A submitted transfer is required before confirmation.', 409, 'REFERENCE_REQUIRED');
+    }
     let updated;
     try {
-      updated = await prisma.micro_orders.update({
-        where: { order_id: id },
-        data
+      updated = await prisma.$transaction(async tx => {
+        if (normalizedStatus === 'SUBMITTED') {
+          await issueInstructions(tx, id, req.user.userId);
+        }
+        const changed = await tx.micro_orders.updateMany({
+          where: { order_id: id, payment_status: order.payment_status, delivery_status: order.delivery_status },
+          data: { ...data, payment_mode: mode }
+        });
+        if (!changed.count) throw new AppError('Order changed. Refresh and retry.', 409, 'ORDER_CHANGED');
+        return tx.micro_orders.findUnique({ where: { order_id: id } });
       });
     } catch (err) {
       // Two kitchens submitting the same UTR at the same moment both pass the
@@ -786,6 +787,7 @@ async function updatePaymentStatus(req, res, next) {
  */
 async function updateDeliveryStatus(req, res, next) {
   try {
+    await lifecycle.expireStalePools(prisma);
     const { id } = req.params;
     const { deliveryStatus } = req.body;
 
@@ -888,10 +890,11 @@ async function updateDeliveryStatus(req, res, next) {
       data.received_at = new Date();
     }
 
-    const updated = await prisma.micro_orders.update({
-      where: { order_id: id },
-      data
+    const changed = await prisma.micro_orders.updateMany({
+      where: { order_id: id, delivery_status: current, payment_status: order.payment_status }, data
     });
+    if (!changed.count) throw new AppError('Order changed. Refresh and retry.', 409, 'ORDER_CHANGED');
+    const updated = await prisma.micro_orders.findUnique({ where: { order_id: id } });
 
     return res.status(200).json({
       success: true,
@@ -903,174 +906,58 @@ async function updateDeliveryStatus(req, res, next) {
   }
 }
 
-/**
- * PATCH /api/orders/:id
- * Allows the owning restaurant to adjust its pledged quantity for a limited
- * grace window after placing the order (default 15 minutes), provided the pool
- * is still ACTIVE, payment is PENDING, and pool expiry is at least 30 minutes away.
- */
-async function updateOrderQuantity(req, res, next) {
+async function editQuantity(req, res, next) {
   try {
-    const { id } = req.params;
-    const { requestedQty } = req.body || {};
-
-    if (requestedQty === undefined || requestedQty === null || requestedQty === '') {
-      throw new AppError('requestedQty is required', 400, 'INVALID_INPUT');
-    }
-    if (typeof requestedQty !== 'number' && typeof requestedQty !== 'string') {
-      throw new AppError('requestedQty must be a number', 400, 'INVALID_QUANTITY');
-    }
-    const rawQty = typeof requestedQty === 'string' ? Number(requestedQty.trim()) : requestedQty;
-    if (!Number.isFinite(rawQty) || rawQty <= 0) {
-      throw new AppError('requestedQty must be a positive number', 400, 'INVALID_QUANTITY');
-    }
-    if (rawQty > MAX_SINGLE_PLEDGE_QTY) {
-      throw new AppError(
-        `A single pledge cannot exceed ${MAX_SINGLE_PLEDGE_QTY} units.`,
-        400,
-        'QUANTITY_TOO_LARGE'
-      );
-    }
-    if (Math.abs(rawQty * 100 - Math.round(rawQty * 100)) > 1e-9) {
-      throw new AppError('requestedQty supports at most 2 decimal places', 400, 'INVALID_QUANTITY');
-    }
-    const qty = Math.round(rawQty * 100) / 100;
-
-    const existing = await prisma.micro_orders.findUnique({
-      where: { order_id: id },
-      include: {
-        restaurants: { select: { owner_id: true } }
-      }
+    const qty = parseQuantity(req.body.requestedQty);
+    const expected = req.body.revision;
+    if (!Number.isSafeInteger(expected) || expected < 0) throw new AppError('Refresh the order before editing.', 400, 'REVISION_REQUIRED');
+    const id = req.params.id;
+    const target = await prisma.micro_orders.findFirst({
+      where: { order_id: id, restaurants: { owner_id: req.user.userId } }, select: { pool_id: true }
     });
-
-    if (!existing) {
-      throw new AppError('Order not found', 404, 'ORDER_NOT_FOUND');
-    }
-    if (existing.restaurants.owner_id !== req.user.userId) {
-      throw new AppError('You can only edit your own orders', 403, 'FORBIDDEN');
-    }
-
-    const result = await prisma.$transaction(async (tx) => {
-      const lockedPools = await tx.$queryRaw`
-        SELECT pool_id, status, current_qty, target_moq, unit_price,
-               UNIX_TIMESTAMP(expiration_time) AS expiration_epoch
-        FROM buying_pools
-        WHERE pool_id = ${existing.pool_id}
-        FOR UPDATE
-      `;
-
-      if (!lockedPools || lockedPools.length === 0) {
-        throw new AppError('Buying pool not found', 404, 'POOL_NOT_FOUND');
+    if (!target) throw new AppError('Order not found.', 404, 'ORDER_NOT_FOUND');
+    const result = await prisma.$transaction(async tx => {
+      const [pool] = await tx.$queryRaw`SELECT status, current_qty, target_moq, unit_price,
+        UNIX_TIMESTAMP(expiration_time) AS closes FROM buying_pools WHERE pool_id = ${target.pool_id} FOR UPDATE`;
+      const [order] = await tx.$queryRaw`SELECT mo.requested_qty, mo.revision,
+        UNIX_TIMESTAMP(mo.created_at) AS placed, UNIX_TIMESTAMP() AS now_sec
+        FROM micro_orders mo JOIN restaurants r ON r.restaurant_id = mo.restaurant_id
+        WHERE mo.order_id = ${id} AND r.owner_id = ${req.user.userId} FOR UPDATE`;
+      if (!order) throw new AppError('Order not found.', 404, 'ORDER_NOT_FOUND');
+      if (pool.status !== 'ACTIVE' || Number(order.now_sec) >= Math.min(Number(pool.closes) - 1800, Number(order.placed) + 900)) {
+        throw new AppError('The pledge is now final.', 409, 'PLEDGE_LOCKED');
       }
-      const lockedPool = lockedPools[0];
-
-      const orderRows = await tx.$queryRaw`
-        SELECT order_id, requested_qty, payment_status,
-               UNIX_TIMESTAMP(created_at) AS created_epoch
-        FROM micro_orders
-        WHERE order_id = ${id}
-        FOR UPDATE
-      `;
-      if (!orderRows || orderRows.length === 0) {
-        throw new AppError('Order not found', 404, 'ORDER_NOT_FOUND');
+      if (order.revision !== expected) throw new AppError('This pledge changed. Refresh before editing.', 409, 'STALE_PLEDGE');
+      const total = pool.current_qty.minus(order.requested_qty).plus(qty);
+      const amount = pool.unit_price.times(qty).toDecimalPlaces(2);
+      if (total.gt(pool.target_moq.times(MAX_OVERFILL_MULTIPLIER)) || total.gt(99999999.99) || amount.gt(99999999.99)) {
+        throw new AppError('Quantity exceeds the pool capacity.', 409, 'POOL_CAPACITY_EXCEEDED');
       }
-      const lockedOrder = orderRows[0];
-
-      if (lockedPool.status !== lifecycle.POOL_STATUSES.ACTIVE) {
-        throw new AppError(`Cannot edit order: Pool is ${lockedPool.status}`, 409, 'INVALID_POOL_STATUS');
-      }
-      if (lockedOrder.payment_status !== PAYMENT_STATUSES.PENDING) {
-        throw new AppError('Cannot edit order after payment has been submitted', 409, 'INVALID_PAYMENT_STATUS');
-      }
-
-      const nowEpoch = Math.floor(Date.now() / 1000);
-      const expirationEpoch = Number(lockedPool.expiration_epoch);
-      if (expirationEpoch <= nowEpoch) {
-        throw new AppError('Cannot edit order: Buying pool has expired', 400, 'POOL_EXPIRED');
-      }
-
-      const elapsedSeconds = nowEpoch - Number(lockedOrder.created_epoch);
-      if (elapsedSeconds > ORDER_EDIT_WINDOW_MINUTES * 60) {
-        throw new AppError(
-          `Pledged quantities can only be edited within ${ORDER_EDIT_WINDOW_MINUTES} minutes of placing the order.`,
-          409,
-          'EDIT_WINDOW_EXPIRED'
-        );
-      }
-
-      const secondsUntilExpiry = expirationEpoch - nowEpoch;
-      if (secondsUntilExpiry < ORDER_EDIT_EXPIRY_CUTOFF_MINUTES * 60) {
-        throw new AppError(
-          `Quantities cannot be edited within ${ORDER_EDIT_EXPIRY_CUTOFF_MINUTES} minutes of pool expiration.`,
-          409,
-          'EDIT_CUTOFF_PASSED'
-        );
-      }
-
-      const oldQty = Number(lockedOrder.requested_qty);
-      const currentPoolQty = Number(lockedPool.current_qty);
-      const targetMoq = Number(lockedPool.target_moq);
-      const newPoolQty = Number((currentPoolQty - oldQty + qty).toFixed(2));
-
-      if (newPoolQty > targetMoq * MAX_OVERFILL_MULTIPLIER) {
-        throw new AppError(
-          `This pledge would take the pool to ${newPoolQty} against an MOQ of ${targetMoq}; ` +
-          `the maximum this pool can hold is ${(targetMoq * MAX_OVERFILL_MULTIPLIER).toFixed(2)}.`,
-          409,
-          'POOL_CAPACITY_EXCEEDED'
-        );
-      }
-
-      const newStatus = lifecycle.statusForQuantity(newPoolQty, targetMoq);
-      if (newStatus !== lockedPool.status) {
-        lifecycle.assertTransition(lockedPool.status, newStatus);
-      }
-
-      const newPledgedAmount = (qty * Number(lockedPool.unit_price)).toFixed(2);
-
-      const updatedOrder = await tx.micro_orders.update({
-        where: { order_id: id },
-        data: {
-          requested_qty: qty,
-          pledged_amount: newPledgedAmount
-        }
-      });
-
-      await tx.buying_pools.update({
-        where: { pool_id: existing.pool_id },
-        data: {
-          current_qty: newPoolQty,
-          status: newStatus
-        }
-      });
-
-      return {
-        updatedOrder,
-        poolStatus: newStatus,
-        poolCurrentQty: newPoolQty.toFixed(2),
-        poolTargetMoq: targetMoq.toFixed(2)
-      };
+      await tx.micro_orders.update({ where: { order_id: id }, data: { requested_qty: qty, pledged_amount: amount, revision: { increment: 1 } } });
+      const status = lifecycle.statusForQuantity(total, pool.target_moq);
+      await tx.buying_pools.update({ where: { pool_id: target.pool_id }, data: { current_qty: total, status } });
+      return { orderId: id, requestedQty: qty, pledgedAmount: Number(amount), poolStatus: status, revision: expected + 1 };
     });
+    res.json({ success: true, data: result });
+  } catch (error) { next(error); }
+}
 
-    return res.status(200).json({
-      success: true,
-      data: {
-        ...orderPayload(result.updatedOrder),
-        poolStatus: result.poolStatus,
-        poolCurrentQty: Number(result.poolCurrentQty),
-        poolTargetMoq: Number(result.poolTargetMoq)
-      },
-      message: `Order quantity updated to ${qty}.`,
-      timestamp: new Date().toISOString()
-    });
-  } catch (err) {
-    return next(err);
-  }
+async function reportOrder(req, res, next) {
+  try {
+    const reason = require('../middleware/security').readString(req.body.reason, 'Report', { maxLength: 400 });
+    const id = req.params.id;
+    const order = await prisma.micro_orders.findFirst({ where: { order_id: id, restaurants: { owner_id: req.user.userId } } });
+    if (!order) throw new AppError('Order unavailable.', 404, 'ORDER_NOT_FOUND');
+    await prisma.$executeRaw`INSERT INTO order_reports (order_id, reporter_id, reason)
+      VALUES (${id}, ${req.user.userId}, ${reason}) ON DUPLICATE KEY UPDATE reason = VALUES(reason)`;
+    res.json({ success: true, data: { reported: true } });
+  } catch (error) { next(error); }
 }
 
 module.exports = {
+  reportOrder,
+  editQuantity,
   placeOrder,
-  updateOrderQuantity,
   getMyOrders,
   getPoolOrders,
   createPaymentIntent,

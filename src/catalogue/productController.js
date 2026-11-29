@@ -36,7 +36,7 @@ async function listProducts(req, res, next) {
   try {
     const products = await prisma.products.findMany({
       orderBy: { product_name: 'asc' },
-      include: { _count: { select: { supplier_catalogue: true } } }
+      include: { _count: { select: { supplier_catalogue: { where: { retired_at: null } } } } }
     });
 
     return res.status(200).json({
@@ -112,6 +112,7 @@ async function createProduct(req, res, next) {
     const created = await prisma.products.create({
       data: {
         product_id: crypto.randomUUID(),
+        creator_id: req.user.userId,
         product_name: name,
         unit_of_measure: unit,
         category: category ? String(category).trim() : null
@@ -142,24 +143,9 @@ async function updateProduct(req, res, next) {
       throw new AppError('Product not found', 404, 'PRODUCT_NOT_FOUND');
     }
 
-    // Prevent one supplier from renaming or changing the unit of a shared
-    // product that other suppliers already have active offers on.
-    if (req.user && req.user.userId) {
-      const otherOfferCount = await prisma.supplier_catalogue.count({
-        where: {
-          product_id: id,
-          suppliers: { user_id: { not: req.user.userId } }
-        }
-      });
-      if (otherOfferCount > 0) {
-        throw new AppError(
-          `Cannot update shared product: ${otherOfferCount} other supplier offer(s) already reference it`,
-          409,
-          'PRODUCT_IN_USE'
-        );
-      }
-    }
-
+    if (existing.creator_id !== req.user.userId) throw new AppError('Only the product creator can edit this definition.', 403, 'FORBIDDEN');
+    const linked = await prisma.supplier_catalogue.count({ where: { product_id: id } });
+    if (linked && (productName !== undefined || unitOfMeasure !== undefined)) throw new AppError('A listed product must keep its name and unit.', 409, 'PRODUCT_IN_USE');
     const data = {};
     if (productName !== undefined) {
       if (typeof productName !== 'string' || productName.trim().length === 0) {
@@ -233,7 +219,8 @@ async function deleteProduct(req, res, next) {
       );
     }
 
-    await prisma.products.delete({ where: { product_id: id } });
+    const removed = await prisma.products.deleteMany({ where: { product_id: id, creator_id: req.user.userId } });
+    if (!removed.count) throw new AppError('Only the product creator can remove it.', 403, 'FORBIDDEN');
 
     return res.status(200).json({
       success: true,

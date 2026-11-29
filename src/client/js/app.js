@@ -179,6 +179,9 @@ router.register('/supplier/pools/:id', {
 // changes and revoked sessions can never leave a stale UI signed in.
 // ----------------------------------------------------------------------------
 async function hydrateSession() {
+  if (!api.getToken() && api.hasSession()) {
+    try { await api.refreshSession(); } catch { return store.user; }
+  }
   if (!api.getToken()) {
     store.setUser(null);
     return null;

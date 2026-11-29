@@ -6,56 +6,29 @@
 
 const { verifyToken } = require('./authUtils');
 
-/**
- * Authentication Middleware:
- * Inspects incoming request headers for 'Authorization: Bearer <token>'.
- * If valid, decodes the user payload and attaches it to req.user.
- * If missing or invalid, returns HTTP 401 Unauthorized.
- */
-function authenticate(req, res, next) {
-  const authHeader = req.headers.authorization;
+const prisma = require('../db/prisma');
 
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({
-      success: false,
-      error: {
-        code: 'AUTH_REQUIRED',
-        message: 'Authorization token is required (format: Bearer <token>)'
-      },
-      timestamp: new Date().toISOString()
-    });
-  }
-
-  const token = authHeader.slice('Bearer '.length).trim();
-
+async function resolveIdentity(token) {
+  let decoded;
+  try { decoded = verifyToken(token); } catch { return null; }
+  if (typeof decoded?.userId !== 'string' || !decoded.userId) return null;
+  const user = await prisma.users.findUnique({
+    where: { user_id: decoded.userId },
+    select: { username: true, email: true, user_roles: true, refresh_tokens: {
+      where: { revoked: false, expires_at: { gt: new Date() }, ...(decoded.familyId ? { family_id: decoded.familyId } : {}) },
+      take: 1, select: { token_id: true }
+    } }
+  });
+  if (!user?.refresh_tokens.length || !user.user_roles.length) return null;
+  return { userId: decoded.userId, username: user.username, email: user.email, roles: user.user_roles.map(row => row.role_name) };
+}
+async function authenticate(req, res, next) {
   try {
-    const decoded = verifyToken(token);
-
-    // A token is only usable if it carries an identity. The verifier message is
-    // deliberately not echoed: it distinguishes "malformed" from "bad
-    // signature", which tells an attacker where to aim next.
-    if (!decoded || typeof decoded.userId !== 'string' || decoded.userId.length === 0) {
-      throw new Error('Token has no subject');
-    }
-
-    // Attach identity to request object for downstream controllers
-    req.user = {
-      userId: decoded.userId,
-      username: typeof decoded.username === 'string' ? decoded.username : '',
-      email: typeof decoded.email === 'string' ? decoded.email : '',
-      roles: Array.isArray(decoded.roles) ? decoded.roles.filter((role) => typeof role === 'string') : []
-    };
-    return next();
-  } catch (error) {
-    return res.status(401).json({
-      success: false,
-      error: {
-        code: 'INVALID_TOKEN',
-        message: 'Invalid or expired authorization token'
-      },
-      timestamp: new Date().toISOString()
-    });
-  }
+    const match = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+    req.user = match ? await resolveIdentity(match[1].trim()) : null;
+    if (req.user) return next();
+    res.status(401).json({ success: false, error: { code: match ? 'INVALID_TOKEN' : 'AUTH_REQUIRED', message: 'Sign in to continue.' } });
+  } catch (error) { next(error); }
 }
 
 /**
@@ -70,7 +43,7 @@ function isAdmin(user) {
  * Viva Note on Authentication vs Authorization:
  * - Authentication verifies WHO you are (via JWT verification in authenticate()).
  * - Authorization verifies WHAT you are permitted to do (via requireRole()).
- * - Platform admins bypass role restrictions so they can inspect and manage all resources.
+ * - Administrative actions require an explicit admin role guard.
  *
  * @param {string[]} allowedRoles - List of roles permitted to access this endpoint
  */
@@ -85,10 +58,6 @@ function requireRole(allowedRoles) {
         },
         timestamp: new Date().toISOString()
       });
-    }
-
-    if (isAdmin(req.user)) {
-      return next();
     }
 
     const hasPermission = req.user.roles.some(role => allowedRoles.includes(role));
@@ -113,27 +82,12 @@ function requireRole(allowedRoles) {
  * If Authorization header is present, decodes user into req.user.
  * If not present, proceeds without failing.
  */
-function optionalAuthenticate(req, res, next) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return next();
-  }
-
-  const token = authHeader.slice('Bearer '.length).trim();
+async function optionalAuthenticate(req, res, next) {
   try {
-    const decoded = verifyToken(token);
-    if (decoded && typeof decoded.userId === 'string' && decoded.userId.length > 0) {
-      req.user = {
-        userId: decoded.userId,
-        username: typeof decoded.username === 'string' ? decoded.username : '',
-        email: typeof decoded.email === 'string' ? decoded.email : '',
-        roles: Array.isArray(decoded.roles) ? decoded.roles.filter((role) => typeof role === 'string') : []
-      };
-    }
-  } catch (error) {
-    // In optional auth, invalid token is treated as unauthenticated
-  }
-  return next();
+    const match = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+    req.user = match ? await resolveIdentity(match[1].trim()) : null;
+    next();
+  } catch (error) { next(error); }
 }
 
 module.exports = {
