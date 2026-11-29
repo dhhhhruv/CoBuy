@@ -468,12 +468,15 @@ async function getPoolOrders(req, res, next) {
     // enough - otherwise any kitchen could enumerate another pool's
     // participants, quantities and payment/delivery statuses by guessing an id.
     let allowed = false;
+    let isPoolSupplier = false;
+    let ownRestaurantIds = new Set();
 
     if (req.user.roles.includes('supplier')) {
       const supplierProfile = await prisma.suppliers.findFirst({
         where: { user_id: req.user.userId }
       });
-      allowed = Boolean(supplierProfile) && supplierProfile.supplier_id === pool.supplier_catalogue.supplier_id;
+      isPoolSupplier = Boolean(supplierProfile) && supplierProfile.supplier_id === pool.supplier_catalogue.supplier_id;
+      allowed = isPoolSupplier;
     }
 
     if (!allowed) {
@@ -481,6 +484,7 @@ async function getPoolOrders(req, res, next) {
         where: { owner_id: req.user.userId },
         select: { restaurant_id: true }
       });
+      ownRestaurantIds = new Set(ownRestaurants.map((r) => r.restaurant_id));
       if (ownRestaurants.length > 0) {
         const participation = await prisma.micro_orders.findFirst({
           where: {
@@ -511,21 +515,24 @@ async function getPoolOrders(req, res, next) {
       orderBy: { created_at: 'asc' }
     });
 
-    const formatted = orders.map((o) => ({
-      orderId: o.order_id,
-      poolId: o.pool_id,
-      restaurantId: o.restaurant_id,
-      restaurantName: o.restaurants?.business_name,
-      requestedQty: Number(o.requested_qty),
-      pledgedAmount: Number(o.pledged_amount),
-      paymentStatus: o.payment_status,
-      paymentReference: o.payment_reference || null,
-      deliveryStatus: o.delivery_status,
-      createdAt: o.created_at,
-      paidAt: o.paid_at || null,
-      dispatchedAt: o.dispatched_at || null,
-      receivedAt: o.received_at || null
-    }));
+    const formatted = orders.map((o) => {
+      const canSeePaymentRef = isPoolSupplier || ownRestaurantIds.has(o.restaurant_id);
+      return {
+        orderId: o.order_id,
+        poolId: o.pool_id,
+        restaurantId: o.restaurant_id,
+        restaurantName: o.restaurants?.business_name,
+        requestedQty: Number(o.requested_qty),
+        pledgedAmount: Number(o.pledged_amount),
+        paymentStatus: o.payment_status,
+        paymentReference: canSeePaymentRef ? (o.payment_reference || null) : null,
+        deliveryStatus: o.delivery_status,
+        createdAt: o.created_at,
+        paidAt: o.paid_at || null,
+        dispatchedAt: o.dispatched_at || null,
+        receivedAt: o.received_at || null
+      };
+    });
 
     return res.status(200).json({
       success: true,
