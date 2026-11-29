@@ -69,8 +69,11 @@ export function bindForgotPasswordEvents() {
 
       // Development only: the API echoes the link when no email provider is set,
       // so the flow stays usable (and demoable) without an email account.
-      if (data.devResetUrl) {
-        const href = escapeHtml(data.devResetUrl);
+      // Only an http(s) URL may become an href: a javascript: or data: value
+      // would execute in this origin if the API response were ever tampered with.
+      const rawResetUrl = String(data.devResetUrl || '');
+      if (/^https?:\/\//i.test(rawResetUrl)) {
+        const href = escapeHtml(rawResetUrl);
         html += `<br><br><span style="font-size: 0.8rem;">No email provider configured, so here is the link directly:</span>
           <br><a href="${href}">Open reset link</a>`;
       }

@@ -128,11 +128,18 @@ async function run() {
     assert(c.qty === 150 && c.amount === 3000, 'Kitchen C: 150 kg -> Rs 3,000');
     assert([a.status, b.status, c.status].every((s) => s === 'PENDING'), 'Every new order starts PENDING');
 
+    // Only the supplier can confirm that money arrived; a kitchen cannot mark
+    // its own pledge PAID.
+    const selfPaid = await request(baseUrl, 'PATCH', `/api/orders/${orderIds.A}/payment`, {
+      paymentStatus: 'PAID'
+    }, kitchens.A.token);
+    assert(selfPaid.status === 403 && selfPaid.body.error.code === 'FORBIDDEN', 'Kitchen cannot settle its own payment (HTTP 403)');
+
     for (const key of ['A', 'B']) {
       const paid = await request(baseUrl, 'PATCH', `/api/orders/${orderIds[key]}/payment`, {
         paymentStatus: 'PAID'
-      }, kitchens[key].token);
-      assert(paid.status === 200 && paid.body.data.paymentStatus === 'PAID', `Kitchen ${key} payment settled (PAID)`);
+      }, supplier.token);
+      assert(paid.status === 200 && paid.body.data.paymentStatus === 'PAID', `Supplier settles kitchen ${key}'s payment (PAID)`);
     }
 
     const finalDetail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`, null, kitchens.A.token);

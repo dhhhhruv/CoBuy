@@ -26,16 +26,24 @@ function authenticate(req, res, next) {
     });
   }
 
-  const token = authHeader.split(' ')[1];
+  const token = authHeader.slice('Bearer '.length).trim();
 
   try {
     const decoded = verifyToken(token);
+
+    // A token is only usable if it carries an identity. The verifier message is
+    // deliberately not echoed: it distinguishes "malformed" from "bad
+    // signature", which tells an attacker where to aim next.
+    if (!decoded || typeof decoded.userId !== 'string' || decoded.userId.length === 0) {
+      throw new Error('Token has no subject');
+    }
+
     // Attach identity to request object for downstream controllers
     req.user = {
       userId: decoded.userId,
-      username: decoded.username,
-      email: decoded.email,
-      roles: decoded.roles || []
+      username: typeof decoded.username === 'string' ? decoded.username : '',
+      email: typeof decoded.email === 'string' ? decoded.email : '',
+      roles: Array.isArray(decoded.roles) ? decoded.roles.filter((role) => typeof role === 'string') : []
     };
     return next();
   } catch (error) {
@@ -43,8 +51,7 @@ function authenticate(req, res, next) {
       success: false,
       error: {
         code: 'INVALID_TOKEN',
-        message: 'Invalid or expired authorization token',
-        details: error.message
+        message: 'Invalid or expired authorization token'
       },
       timestamp: new Date().toISOString()
     });
@@ -112,15 +119,17 @@ function optionalAuthenticate(req, res, next) {
     return next();
   }
 
-  const token = authHeader.split(' ')[1];
+  const token = authHeader.slice('Bearer '.length).trim();
   try {
     const decoded = verifyToken(token);
-    req.user = {
-      userId: decoded.userId,
-      username: decoded.username,
-      email: decoded.email,
-      roles: decoded.roles || []
-    };
+    if (decoded && typeof decoded.userId === 'string' && decoded.userId.length > 0) {
+      req.user = {
+        userId: decoded.userId,
+        username: typeof decoded.username === 'string' ? decoded.username : '',
+        email: typeof decoded.email === 'string' ? decoded.email : '',
+        roles: Array.isArray(decoded.roles) ? decoded.roles.filter((role) => typeof role === 'string') : []
+      };
+    }
   } catch (error) {
     // In optional auth, invalid token is treated as unauthenticated
   }

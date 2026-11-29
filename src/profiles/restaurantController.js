@@ -164,18 +164,24 @@ async function getRestaurantById(req, res) {
     }
 
     const r = rows[0];
+    const isOwner = r.ownerId === req.user.userId;
+
     return res.status(200).json({
       success: true,
       data: {
         restaurantId: r.restaurantId,
-        ownerId: r.ownerId,
         businessName: r.businessName,
         location: {
           latitude: Number(r.latitude),
           longitude: Number(r.longitude)
         },
-        walletBalance: Number(r.walletBalance).toFixed(2),
-        addressText: r.addressText
+        addressText: r.addressText,
+        // ownerId links the profile to a login and walletBalance is the kitchen's
+        // own money: neither is part of the business-facing record other tenants
+        // (for example a supplier arranging delivery) may read.
+        ...(isOwner
+          ? { ownerId: r.ownerId, walletBalance: Number(r.walletBalance).toFixed(2) }
+          : {})
       },
       timestamp: new Date().toISOString()
     });

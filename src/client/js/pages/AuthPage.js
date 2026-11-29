@@ -61,20 +61,10 @@ export function renderAuthPage() {
         <div id="auth-alert" class="form-alert" style="display: none;"></div>
 
         <div style="margin-bottom: 1.5rem;">
-          <label class="form-label" for="oauth-role">I am signing in as</label>
-          <select id="oauth-role" class="form-control" style="margin-bottom: 0.75rem;">
-            <option value="restaurant_owner">Cloud Kitchen — buy pooled stock</option>
-            <option value="supplier">Wholesale Supplier — sell &amp; open pools</option>
-          </select>
-
           <button type="button" id="btn-google" class="btn btn-google">
             ${GOOGLE_ICON}
             <span>Continue with Google</span>
           </button>
-          <p class="form-help" style="margin-top: 0.5rem; text-align: center;">
-            One tap, no password to remember. We only receive your verified name and email.
-            Password reset only applies to email accounts; Google accounts are recovered from Google.
-          </p>
         </div>
 
         <div class="auth-divider"><span>or continue with email</span></div>
@@ -204,7 +194,9 @@ export function bindAuthEvents(router) {
 
   googleButton?.addEventListener('click', async () => {
     hideAlert();
-    const role = document.getElementById('oauth-role')?.value || 'restaurant_owner';
+    // The role only matters when Google creates a brand-new account: existing
+    // accounts always sign in with the role already stored on them.
+    const role = document.querySelector('input[name="role_name"]:checked')?.value || 'restaurant_owner';
     const original = googleButton.innerHTML;
     googleButton.disabled = true;
     googleButton.innerHTML = `${GOOGLE_ICON}<span>Redirecting to Google…</span>`;

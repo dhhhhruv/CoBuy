@@ -26,6 +26,11 @@ const LEAFLET_JS = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
 // for this app's traffic, but heavy production traffic should self-host it or
 // point PHOTON at a paid/self-hosted instance.
 const PHOTON = 'https://photon.komoot.io';
+// OpenStreetMap's own tile server (tile.openstreetmap.org) answers requests
+// carrying a Referer with a cacheable "Access blocked" placeholder, which is
+// what the map used to show. The French OSM community's HOT tiles are the same
+// OSM data, need no key, and serve normally, so use those instead.
+const TILE_URL = 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png';
 const SEARCH_DEBOUNCE_MS = 300;
 const ADDRESS_DEBOUNCE_MS = 400;
 const MIN_QUERY_LENGTH = 3;
@@ -393,9 +398,10 @@ export function mountLocationPicker({ id, latInputId, lngInputId, addressInputId
         <div class="location-picker__crosshair" aria-hidden="true"></div>
       `;
       map = L.map(mapEl, { scrollWheelZoom: false, zoomControl: true }).setView([lat, lng], 16);
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      L.tileLayer(TILE_URL, {
+        subdomains: 'abc',
         maxZoom: 19,
-        attribution: '&copy; OpenStreetMap contributors'
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, tiles: HOT'
       }).addTo(map);
 
       // The centre is the answer: no marker to drag, so dragging to an unmapped
