@@ -9,6 +9,7 @@
 const crypto = require('crypto');
 const prisma = require('../db/prisma');
 const { AppError } = require('../middleware/errorHandler');
+const { readIdentifier } = require('../middleware/security');
 
 function formatOffer(offer) {
   return {
@@ -62,16 +63,30 @@ function parsePositiveDecimal(value, fieldName) {
  */
 async function listCatalogue(req, res, next) {
   try {
-    const { supplierId, productId } = req.query;
+    const { supplierId, productId, limit } = req.query;
+
+    let take = 200;
+    if (limit !== undefined && String(limit).trim() !== '') {
+      const parsedLimit = Number(limit);
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+        throw new AppError('limit must be an integer between 1 and 200', 400, 'VALIDATION_ERROR');
+      }
+      take = parsedLimit;
+    }
 
     const where = {};
-    if (supplierId) where.supplier_id = supplierId;
-    if (productId) where.product_id = productId;
+    if (supplierId !== undefined && String(supplierId).trim() !== '') {
+      where.supplier_id = readIdentifier(String(supplierId), 'supplierId');
+    }
+    if (productId !== undefined && String(productId).trim() !== '') {
+      where.product_id = readIdentifier(String(productId), 'productId');
+    }
 
     const offers = await prisma.supplier_catalogue.findMany({
       where,
       include: INCLUDE_RELATIONS,
-      orderBy: { price_per_unit: 'asc' }
+      orderBy: { price_per_unit: 'asc' },
+      take
     });
 
     return res.status(200).json({
