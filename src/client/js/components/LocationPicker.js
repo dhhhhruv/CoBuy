@@ -1,13 +1,18 @@
 // ============================================================================
 // File: src/client/js/components/LocationPicker.js
 // Owner: Debangshu (Frontend Lead)
-// Purpose: Map-based location selection with address search, used instead of
-//          asking people to type latitude/longitude by hand.
+// Purpose: Map-based location selection with address autocomplete, used instead
+//          of asking people to type latitude/longitude by hand.
 //
-// Provider: Leaflet + OpenStreetMap tiles + Nominatim geocoding. They need no
-// API key or billing account, so the demo works out of the box. The component
-// only writes into the existing numeric inputs, so swapping the tile layer (or
-// Google Maps, with a key) does not change how the forms submit.
+// Provider: Leaflet + OpenStreetMap tiles + Photon (photon.komoot.io) for
+// geocoding. None of them need an API key or a billing account, so the demo and
+// production both work without Google Maps.
+//
+// The interaction model is the one Swiggy and Zomato use: the pin is fixed to
+// the centre of the map and you drag the map underneath it, so a lane that has
+// no address in the geocoder still produces exact coordinates from
+// map.getCenter(). The picker only writes into the existing numeric inputs, so
+// the forms submit exactly what they did before.
 //
 // If the CDN cannot be reached, the map area explains that and the numeric
 // lat/lng inputs below remain the fallback, so a form is never unusable.
@@ -17,7 +22,13 @@ import { escapeHtml } from '../utils/html.js';
 
 const LEAFLET_CSS = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
 const LEAFLET_JS = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-const NOMINATIM = 'https://nominatim.openstreetmap.org';
+// Photon is OSM-based, free and keyless. It is a fair-use public endpoint: fine
+// for this app's traffic, but heavy production traffic should self-host it or
+// point PHOTON at a paid/self-hosted instance.
+const PHOTON = 'https://photon.komoot.io';
+const SEARCH_DEBOUNCE_MS = 300;
+const ADDRESS_DEBOUNCE_MS = 400;
+const MIN_QUERY_LENGTH = 3;
 
 let leafletPromise = null;
 
@@ -45,7 +56,28 @@ function loadLeaflet() {
   return leafletPromise;
 }
 
-/** Markup for a picker. `lat`/`lng` pre-fill the pin. */
+/** Turns a Photon GeoJSON feature into one readable line. */
+function featureLabel(feature) {
+  const props = feature?.properties || {};
+  const parts = [
+    props.name,
+    props.housenumber && props.street ? `${props.housenumber} ${props.street}` : props.street,
+    props.district,
+    props.city || props.town || props.village,
+    props.state,
+    props.postcode,
+    props.country
+  ].filter(Boolean);
+  return [...new Set(parts)].join(', ');
+}
+
+function featureCoordinates(feature) {
+  const [lng, lat] = feature?.geometry?.coordinates || [];
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return { lat, lng };
+}
+
+/** Markup for a picker. `lat`/`lng` pre-fill the map centre. */
 export function renderLocationPicker({ id, lat, lng, label = 'Pick your location on the map' }) {
   return `
     <div class="location-picker" id="${id}-picker">
@@ -56,22 +88,31 @@ export function renderLocationPicker({ id, lat, lng, label = 'Pick your location
 
       <div class="location-picker__search">
         <input type="text" id="${id}-search" class="form-control"
-               placeholder="Search an area, street or landmark" autocomplete="off">
+               placeholder="Search an area, street or landmark" autocomplete="off"
+               role="combobox" aria-autocomplete="list" aria-expanded="false"
+               aria-controls="${id}-results">
         <button type="button" class="btn btn-outline btn-sm" id="${id}-search-btn">Search</button>
       </div>
-      <div class="location-picker__results" id="${id}-results"></div>
+      <div class="location-picker__results" id="${id}-results" role="listbox"></div>
 
       <div class="location-picker__map" id="${id}-map" data-lat="${lat}" data-lng="${lng}">
         <div class="location-picker__placeholder">Loading map…</div>
+        <div class="location-picker__pin" aria-hidden="true">
+          <span class="location-picker__pin-head"></span>
+          <span class="location-picker__pin-tip"></span>
+        </div>
+        <div class="location-picker__crosshair" aria-hidden="true"></div>
       </div>
 
       <div class="location-picker__meta">
         <span id="${id}-readout">Pinned: ${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}</span>
+        <span id="${id}-accuracy"></span>
         <a id="${id}-external" href="#" target="_blank" rel="noopener">Open in Google Maps ↗</a>
       </div>
       <p class="location-picker__hint">
-        Tap the map or drag the pin to fine-tune. Address search and tiles by
-        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>.
+        Drag the map — the pin marks the exact spot you picked. Address search and
+        tiles by <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>,
+        search by <a href="https://photon.komoot.io" target="_blank" rel="noopener">Photon</a>.
       </p>
     </div>
   `;
@@ -84,12 +125,14 @@ export function renderLocationPicker({ id, lat, lng, label = 'Pick your location
  * @param {string} options.latInputId        id of the numeric latitude input
  * @param {string} options.lngInputId        id of the numeric longitude input
  * @param {string} [options.addressInputId]  id of a text address input to fill
+ * @param {boolean} [options.autoLocate]     ask the browser for position on mount
  */
-export function mountLocationPicker({ id, latInputId, lngInputId, addressInputId }) {
+export function mountLocationPicker({ id, latInputId, lngInputId, addressInputId, autoLocate = true }) {
   const mapEl = document.getElementById(`${id}-map`);
   const searchInput = document.getElementById(`${id}-search`);
   const resultsEl = document.getElementById(`${id}-results`);
   const readout = document.getElementById(`${id}-readout`);
+  const accuracyEl = document.getElementById(`${id}-accuracy`);
   const external = document.getElementById(`${id}-external`);
   const latInput = document.getElementById(latInputId);
   const lngInput = document.getElementById(lngInputId);
@@ -100,134 +143,227 @@ export function mountLocationPicker({ id, latInputId, lngInputId, addressInputId
   let lat = Number(latInput.value);
   let lng = Number(lngInput.value);
   let map = null;
-  let marker = null;
-  let settled = false;
+  let accuracyCircle = null;
+  let accuracyMeters = null;
+  // Set while we write the address ourselves, so a moveend refresh never
+  // stomps text the person typed by hand.
+  let addressIsOurs = !addressInput || !addressInput.value.trim();
 
-  const sync = (nextLat, nextLng, { reverse = false } = {}) => {
+  const setStatus = (message) => {
+    if (resultsEl) resultsEl.innerHTML = `<div class="location-picker__status">${escapeHtml(message)}</div>`;
+  };
+
+  const clearResults = () => {
+    if (!resultsEl) return;
+    resultsEl.innerHTML = '';
+    searchInput?.setAttribute('aria-expanded', 'false');
+  };
+
+  /** Writes coordinates everywhere except the map — the map owns the centre. */
+  const applyCentre = (nextLat, nextLng) => {
+    if (!Number.isFinite(nextLat) || !Number.isFinite(nextLng)) return;
     lat = Number(nextLat);
     lng = Number(nextLng);
     latInput.value = lat.toFixed(6);
     lngInput.value = lng.toFixed(6);
     if (readout) readout.textContent = `Pinned: ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    if (accuracyEl) {
+      accuracyEl.textContent = accuracyMeters ? `GPS accuracy ±${Math.round(accuracyMeters)} m` : '';
+    }
     if (external) {
       external.href = `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
     }
-    if (map && marker) marker.setLatLng([lat, lng]);
-    if (map) map.panTo([lat, lng]);
-    if (reverse) reverseLookup(lat, lng);
+  };
+
+  /** Moves the map; moveend then calls applyCentre, so there is one source of truth. */
+  const moveTo = (nextLat, nextLng, zoom) => {
+    if (!Number.isFinite(nextLat) || !Number.isFinite(nextLng)) return;
+    if (map) {
+      const target = [nextLat, nextLng];
+      if (zoom) map.setView(target, zoom);
+      else map.panTo(target);
+    } else {
+      applyCentre(nextLat, nextLng);
+    }
+  };
+
+  let addressTimer = null;
+  const scheduleAddressLookup = (latitude, longitude) => {
+    if (!addressInput) return;
+    if (!addressIsOurs && addressInput.value.trim()) return;
+    clearTimeout(addressTimer);
+    addressTimer = setTimeout(() => reverseLookup(latitude, longitude), ADDRESS_DEBOUNCE_MS);
   };
 
   async function reverseLookup(latitude, longitude) {
-    // Only fill an empty street address: never overwrite what the person typed.
-    if (!addressInput || addressInput.value.trim()) return;
     try {
       const res = await fetch(
-        `${NOMINATIM}/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}&zoom=18`,
+        `${PHOTON}/reverse?lat=${latitude}&lon=${longitude}&limit=1`,
         { headers: { Accept: 'application/json' } }
       );
       if (!res.ok) return;
       const data = await res.json();
-      if (data?.display_name && addressInput.value.trim() === '') {
-        addressInput.value = data.display_name;
+      const label = featureLabel((data?.features || [])[0]);
+      if (label && addressInput && (addressIsOurs || !addressInput.value.trim())) {
+        addressInput.value = label;
+        addressIsOurs = true;
       }
     } catch (error) {
       // Reverse geocoding is a convenience; the pinned coordinates still work.
     }
   }
 
-  function clearResults() {
-    if (resultsEl) resultsEl.innerHTML = '';
-  }
-
+  /** Photon autocomplete, biased to wherever the map is currently looking. */
   async function search(query) {
-    if (!query || !resultsEl) return;
-    resultsEl.innerHTML = '<div class="location-picker__status">Searching…</div>';
+    if (!resultsEl) return;
+    const trimmed = query.trim();
+    if (trimmed.length < MIN_QUERY_LENGTH) {
+      clearResults();
+      return;
+    }
+
+    const centre = map ? map.getCenter() : { lat, lng };
+    setStatus('Searching…');
     try {
-      const res = await fetch(
-        `${NOMINATIM}/search?format=jsonv2&limit=5&addressdetails=0&q=${encodeURIComponent(query)}`,
-        { headers: { Accept: 'application/json' } }
-      );
+      const url = `${PHOTON}/api/?q=${encodeURIComponent(trimmed)}` +
+        `&lat=${centre.lat.toFixed(5)}&lon=${centre.lng.toFixed(5)}&limit=5`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
       if (!res.ok) throw new Error('Search failed');
-      const places = await res.json();
-      if (!Array.isArray(places) || places.length === 0) {
-        resultsEl.innerHTML = '<div class="location-picker__status">No matches. Try a nearby landmark or street.</div>';
+      const data = await res.json();
+      const features = Array.isArray(data?.features) ? data.features.slice(0, 5) : [];
+
+      if (features.length === 0) {
+        setStatus('No matches. Drag the map instead — the pin still gives exact coordinates.');
         return;
       }
-      resultsEl.innerHTML = places
-        .map(
-          (place, index) => `
-            <button type="button" class="location-picker__result" data-index="${index}">
-              ${escapeHtml(place.display_name)}
-            </button>
-          `
-        )
+
+      resultsEl.innerHTML = features
+        .map((feature, index) => `
+          <button type="button" class="location-picker__result" data-index="${index}" role="option">
+            ${escapeHtml(featureLabel(feature) || 'Unnamed place')}
+          </button>
+        `)
         .join('');
+      searchInput?.setAttribute('aria-expanded', 'true');
+
       resultsEl.querySelectorAll('.location-picker__result').forEach((button, index) => {
         button.addEventListener('click', () => {
-          const place = places[index];
-          sync(place.lat, place.lon);
-          if (map) map.setZoom(16);
-          if (addressInput) addressInput.value = place.display_name;
+          const coordinates = featureCoordinates(features[index]);
+          if (!coordinates) return;
+          const label = featureLabel(features[index]);
+          moveTo(coordinates.lat, coordinates.lng, 17);
+          if (label && addressInput) {
+            addressInput.value = label;
+            addressIsOurs = true;
+          }
           clearResults();
         });
       });
     } catch (error) {
-      resultsEl.innerHTML = '<div class="location-picker__status">Address search is unavailable. Tap the map instead.</div>';
+      setStatus('Address search is unavailable. Drag the map instead.');
     }
   }
 
-  const runSearch = () => search(searchInput?.value.trim());
-  document.getElementById(`${id}-search-btn`)?.addEventListener('click', runSearch);
+  // --- debounced typing -------------------------------------------------------
+  let searchTimer = null;
+  searchInput?.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    const value = searchInput.value;
+    searchTimer = setTimeout(() => search(value), SEARCH_DEBOUNCE_MS);
+  });
+
   searchInput?.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       event.preventDefault();
-      runSearch();
+      clearTimeout(searchTimer);
+      search(searchInput.value);
     }
+    if (event.key === 'Escape') clearResults();
   });
 
-  document.getElementById(`${id}-locate`)?.addEventListener('click', () => {
+  document.getElementById(`${id}-search-btn`)?.addEventListener('click', () => {
+    clearTimeout(searchTimer);
+    search(searchInput?.value || '');
+  });
+
+  if (addressInput) {
+    addressInput.addEventListener('input', () => {
+      // Once the person edits the address themselves, stop overwriting it.
+      addressIsOurs = false;
+    });
+  }
+
+  // --- geolocation ------------------------------------------------------------
+  function locate({ quiet = false } = {}) {
     if (!navigator.geolocation) {
-      if (resultsEl) resultsEl.innerHTML = '<div class="location-picker__status">This browser does not share location.</div>';
+      if (!quiet) setStatus('This browser does not share location. Search or drag the map instead.');
       return;
     }
-    if (resultsEl) resultsEl.innerHTML = '<div class="location-picker__status">Finding you…</div>';
+    if (!quiet) setStatus('Finding you…');
+
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        sync(position.coords.latitude, position.coords.longitude, { reverse: true });
-        if (map) map.setZoom(16);
+        accuracyMeters = position.coords.accuracy || null;
+        const nextLat = position.coords.latitude;
+        const nextLng = position.coords.longitude;
+        moveTo(nextLat, nextLng, 17);
+        // Without a map (CDN blocked) applyCentre still has to run.
+        if (!map) applyCentre(nextLat, nextLng);
         clearResults();
+        if (map && window.L) {
+          if (accuracyCircle) map.removeLayer(accuracyCircle);
+          if (accuracyMeters) {
+            accuracyCircle = window.L.circle([nextLat, nextLng], {
+              radius: accuracyMeters,
+              color: '#2563eb',
+              weight: 1,
+              fillColor: '#2563eb',
+              fillOpacity: 0.1
+            }).addTo(map);
+          }
+        }
+        if (accuracyEl) accuracyEl.textContent = accuracyMeters ? `GPS accuracy ±${Math.round(accuracyMeters)} m` : '';
       },
       () => {
-        if (resultsEl) {
-          resultsEl.innerHTML = '<div class="location-picker__status">Location permission was declined. Search or tap the map instead.</div>';
-        }
+        if (!quiet) setStatus('Location permission was declined. Search or drag the map instead.');
       },
-      { enableHighAccuracy: true, timeout: 10000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
-  });
+  }
 
+  document.getElementById(`${id}-locate`)?.addEventListener('click', () => locate());
+
+  // --- map --------------------------------------------------------------------
   loadLeaflet()
     .then((L) => {
-      if (settled) return;
-      mapEl.innerHTML = '';
-      map = L.map(mapEl, { scrollWheelZoom: false }).setView([lat, lng], 15);
+      mapEl.innerHTML = `
+        <div class="location-picker__pin" aria-hidden="true">
+          <span class="location-picker__pin-head"></span>
+          <span class="location-picker__pin-tip"></span>
+        </div>
+        <div class="location-picker__crosshair" aria-hidden="true"></div>
+      `;
+      map = L.map(mapEl, { scrollWheelZoom: false, zoomControl: true }).setView([lat, lng], 16);
       L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
         maxZoom: 19,
         attribution: '&copy; OpenStreetMap contributors'
       }).addTo(map);
-      marker = L.marker([lat, lng], { draggable: true }).addTo(map);
 
-      marker.on('dragend', () => {
-        const position = marker.getLatLng();
-        sync(position.lat, position.lng, { reverse: true });
+      // The centre is the answer: no marker to drag, so dragging to an unmapped
+      // lane always yields coordinates.
+      map.on('moveend', () => {
+        const centre = map.getCenter();
+        applyCentre(centre.lat, centre.lng);
+        scheduleAddressLookup(centre.lat, centre.lng);
       });
-      map.on('click', (event) => sync(event.latlng.lat, event.latlng.lng, { reverse: true }));
+
       // The card may start hidden/animating; Leaflet needs a nudge to size.
       setTimeout(() => map && map.invalidateSize(), 200);
-      sync(lat, lng);
+      applyCentre(lat, lng);
+
+      if (autoLocate) locate({ quiet: true });
     })
     .catch(() => {
-      settled = true;
       mapEl.innerHTML = `
         <div class="location-picker__placeholder">
           The map could not load. Enter the latitude and longitude below, or retry when you are online.

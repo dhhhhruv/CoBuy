@@ -5,7 +5,7 @@
 // ============================================================================
 
 const prisma = require('../db/prisma');
-const { validateCoordinates, formatPointWKT } = require('../utils/geoUtils');
+const { PLEDGE_RADIUS_METERS, validateCoordinates, formatPointWKT } = require('../utils/geoUtils');
 const lifecycle = require('./poolLifecycle');
 
 // A discovery radius must be a positive, bounded number. Treating 0 or a
@@ -13,7 +13,6 @@ const lifecycle = require('./poolLifecycle');
 // query meaningful and 50 km keeps it from becoming a full table scan.
 const MIN_RADIUS_METERS = 500;
 const MAX_RADIUS_METERS = 50000;
-const PLEDGE_RADIUS_METERS = 5000;
 
 /**
  * Discovers active buying pools within a specified radius (default 5,000 metres)

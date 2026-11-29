@@ -172,7 +172,7 @@ To maintain academic rigor and adhere to strict scope guidelines, the following 
 ### How to Extend CoBuy in the Future:
 If you are picking up this project to build on top of it:
 - Add a `PAYMENT_TRANSACTIONS` table linking to `MICRO_ORDERS` to replace the manual UTR verification with gateway webhooks, and to record refunds.
-- Replace the Leaflet/OpenStreetMap location picker with Google Maps by supplying an API key and swapping the tile/geocoder layer in `src/client/js/components/LocationPicker.js`.
+- Address search uses the public Photon endpoint (`photon.komoot.io`), which is fair-use. If CoBuy outgrows it, point `PHOTON` in `src/client/js/components/LocationPicker.js` at a self-hosted Photon instance — no code changes and no Google Maps billing.
 - Add an `INVOICES` or `PURCHASE_ORDERS` table linking fulfilled `BUYING_POOLS` to suppliers for invoicing and multi-batch dispatch tracking.
 
 ---

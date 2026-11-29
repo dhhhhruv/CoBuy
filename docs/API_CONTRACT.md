@@ -464,7 +464,7 @@ exact URI must be registered as an authorised redirect URI for the Google client
 - **Query Parameters:**
   - `latitude` (optional, float): Cloud kitchen GPS latitude
   - `longitude` (optional, float): Cloud kitchen GPS longitude
-  - `radius` (optional, default: `5000` metres): Maximum distance
+  - `radius` (optional, default: `5200` metres — the 5 km cluster plus a 200 m GPS-accuracy buffer): Maximum distance
   - `status` (optional, default: `ACTIVE`): Filter by pool status (`ACTIVE`, `FULFILLED`, `EXPIRED`, `CANCELLED`)
 
 #### Query Example:
@@ -501,9 +501,9 @@ exact URI must be registered as an authorised redirect URI for the Google client
 
 ### `GET /api/pools/nearby`
 - **Auth:** Optional
-- **Description:** Contract alias for `/api/pools/discover`. Accepts `lat`/`lng` (normalised to `latitude`/`longitude`) plus optional `radius` (metres, default `5000`) and `status` (default `ACTIVE`). The same aliases work directly on `GET /api/pools`.
+- **Description:** Contract alias for `/api/pools/discover`. Accepts `lat`/`lng` (normalised to `latitude`/`longitude`) plus optional `radius` (metres, default `5200`) and `status` (default `ACTIVE`). The same aliases work directly on `GET /api/pools`.
 - **Validation:** `radius` must be between `500` and `50000` metres (`400 INVALID_RADIUS`); `status` must be one of `ACTIVE`, `FULFILLED`, `EXPIRED`, `CANCELLED` (`400 INVALID_STATUS`). A `0` or negative radius is rejected rather than silently defaulted.
-- **`isEligible`** reflects the 5 km *pledge* rule, not the browsing radius: a kitchen may browse 10 km but can only pledge within 5 km.
+- **`isEligible`** reflects the pledge cluster rule, not the browsing radius: a kitchen may browse 10 km but can only pledge within 5.2 km (the 5 km cluster plus a 200 m GPS buffer, `PLEDGE_RADIUS_METERS` in `src/utils/geoUtils.js`).
 
 ---
 
