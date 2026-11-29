@@ -63,6 +63,9 @@ network. Keep `DB_PASSWORD` alphanumeric: it is embedded in a URL.
 
 OAuth stays on `OAUTH_NOT_CONFIGURED` until you create Google credentials. The
 app returns a clean 503 instead of failing at startup — that is expected.
+See [GOOGLE_OAUTH_SETUP.md](./GOOGLE_OAUTH_SETUP.md): besides the client id and
+secret, production needs `OAUTH_GOOGLE_REDIRECT_URI=https://your-domain/api/users/oauth/callback`,
+otherwise the server advertises a localhost callback that Google rejects.
 
 **Do not run `npm run db:seed` on the server.** It inserts demo accounts with
 the password `Password123!`.
