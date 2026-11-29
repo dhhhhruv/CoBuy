@@ -155,7 +155,7 @@ async function placeOrder(req, res, next) {
       : readIdentifier(body.restaurantId, 'restaurantId');
 
     // Expiry policy (Decision 7): lazily close stale pools before ordering.
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
 
     // 1. Validation
     const qty = parseQuantity(requestedQty);
@@ -368,7 +368,7 @@ async function placeOrder(req, res, next) {
  */
 async function getMyOrders(req, res, next) {
   try {
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
     const restaurants = await prisma.restaurants.findMany({
       where: { owner_id: req.user.userId },
       select: { restaurant_id: true }
@@ -456,7 +456,7 @@ async function getMyOrders(req, res, next) {
  */
 async function getPoolOrders(req, res, next) {
   try {
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
     const { poolId } = req.params;
 
     const pool = await prisma.buying_pools.findUnique({
@@ -606,7 +606,7 @@ async function issueInstructions(tx, id, userId) {
 
 async function createPaymentIntent(req, res, next) {
   try {
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
     const data = await prisma.$transaction(tx => issueInstructions(tx, req.params.id, req.user.userId));
     res.json({ success: true, data });
   } catch (error) { next(error); }
@@ -619,7 +619,7 @@ async function createPaymentIntent(req, res, next) {
  */
 async function updatePaymentStatus(req, res, next) {
   try {
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
     const { id } = req.params;
     const { paymentStatus, paymentReference } = req.body;
 
@@ -787,7 +787,7 @@ async function updatePaymentStatus(req, res, next) {
  */
 async function updateDeliveryStatus(req, res, next) {
   try {
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
     const { id } = req.params;
     const { deliveryStatus } = req.body;
 
