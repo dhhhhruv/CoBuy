@@ -1,8 +1,8 @@
 # ============================================================================
 # CoBuy production image
-# Node 20 (Debian slim, not Alpine: Prisma's query engine needs OpenSSL/glibc).
+# Node 22 (Debian slim, not Alpine: Prisma's query engine needs OpenSSL/glibc).
 # ============================================================================
-FROM node:20-bookworm-slim
+FROM node:22-bookworm-slim
 
 # Prisma downloads a native engine and links against OpenSSL.
 RUN apt-get update \
@@ -14,7 +14,7 @@ ENV NODE_ENV=production
 
 # Dependencies first so code edits don't invalidate the npm layer.
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --include=dev
 
 # Prisma needs the schema at generate time. Generation does not touch the DB.
 COPY prisma ./prisma

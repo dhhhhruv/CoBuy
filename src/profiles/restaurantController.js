@@ -74,8 +74,8 @@ async function createRestaurant(req, res) {
     // we use prisma.$executeRaw with tagged templates (SQL injection safe)
     // to insert the spatial POINT with SRID 4326.
     await prisma.$executeRaw`
-      INSERT INTO restaurants (restaurant_id, owner_id, business_name, location_coord, wallet_balance, address_text)
-      VALUES (${restaurantId}, ${req.user.userId}, ${cleanName}, ST_GeomFromText(${pointWkt}, 4326), ${balance}, ${address})
+      INSERT INTO restaurants (restaurant_id, owner_id, business_name, location_coord, wallet_balance, address_text, contact_email, contact_phone)
+      VALUES (${restaurantId}, ${req.user.userId}, ${cleanName}, ST_GeomFromText(${pointWkt}, 4326), ${balance}, ${address}, ${req.body.contactEmail ?? null}, ${req.body.contactPhone ?? null})
     `;
 
     return res.status(201).json({
@@ -89,6 +89,9 @@ async function createRestaurant(req, res) {
           longitude: coordCheck.lng
         },
         walletBalance: balance.toFixed(2),
+        contactEmail: req.body.contactEmail ?? null,
+        contactPhone: req.body.contactPhone ?? null,
+        verificationStatus: 'PENDING',
         addressText: address
       },
       timestamp: new Date().toISOString()
@@ -120,6 +123,7 @@ async function getMyRestaurants(req, res) {
         ST_X(location_coord) AS longitude,
         ST_Y(location_coord) AS latitude,
         wallet_balance AS walletBalance,
+        contact_email AS contactEmail, contact_phone AS contactPhone, verification_status AS verificationStatus,
         address_text AS addressText
       FROM restaurants
       WHERE owner_id = ${req.user.userId}
@@ -134,7 +138,7 @@ async function getMyRestaurants(req, res) {
         longitude: Number(r.longitude)
       },
       walletBalance: Number(r.walletBalance).toFixed(2),
-      addressText: r.addressText
+      addressText: r.addressText, contactEmail: r.contactEmail, contactPhone: r.contactPhone, verificationStatus: r.verificationStatus
     }));
 
     return res.status(200).json({
@@ -170,6 +174,7 @@ async function getRestaurantById(req, res) {
         ST_X(location_coord) AS longitude,
         ST_Y(location_coord) AS latitude,
         wallet_balance AS walletBalance,
+        contact_email AS contactEmail, contact_phone AS contactPhone, verification_status AS verificationStatus,
         address_text AS addressText
       FROM restaurants
       WHERE restaurant_id = ${id}
@@ -263,6 +268,8 @@ async function updateRestaurant(req, res, next) {
       data.business_name = businessName.trim();
     }
 
+    if (req.body.contactPhone !== undefined) data.contact_phone = req.body.contactPhone;
+    if (req.body.contactEmail !== undefined) data.contact_email = req.body.contactEmail;
     if (addressText !== undefined) {
       data.address_text = addressText === null ? null : String(addressText).trim();
     }
@@ -310,7 +317,12 @@ async function updateRestaurant(req, res, next) {
     }
 
     if (Object.keys(data).length > 0) {
-      await prisma.restaurants.update({ where: { restaurant_id: id }, data });
+      const identityChanged = ['business_name', 'contact_email', 'contact_phone', 'address_text'].some(key => key in data && data[key] !== existing[key]);
+      if (identityChanged && existing.verification_status !== 'SUSPENDED') data.verification_status = 'PENDING';
+      const changed = await prisma.restaurants.updateMany({
+        where: { restaurant_id: id, verification_status: existing.verification_status, business_name: existing.business_name, contact_email: existing.contact_email, contact_phone: existing.contact_phone, address_text: existing.address_text }, data
+      });
+      if (!changed.count) return res.status(409).json({ error: { code: 'PROFILE_CHANGED', message: 'Profile changed. Reload and try again.' } });
     }
 
     if (coords) {
@@ -331,6 +343,7 @@ async function updateRestaurant(req, res, next) {
         ST_X(location_coord) AS longitude,
         ST_Y(location_coord) AS latitude,
         wallet_balance AS walletBalance,
+        contact_email AS contactEmail, contact_phone AS contactPhone, verification_status AS verificationStatus,
         address_text AS addressText
       FROM restaurants
       WHERE restaurant_id = ${id}
@@ -346,7 +359,7 @@ async function updateRestaurant(req, res, next) {
         businessName: r.businessName,
         location: { latitude: Number(r.latitude), longitude: Number(r.longitude) },
         walletBalance: Number(r.walletBalance).toFixed(2),
-        addressText: r.addressText
+        addressText: r.addressText, contactEmail: r.contactEmail, contactPhone: r.contactPhone, verificationStatus: r.verificationStatus
       },
       timestamp: new Date().toISOString()
     });

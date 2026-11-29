@@ -106,7 +106,7 @@ async function run() {
       orderIds[spec.key] = order.body.data.orderId;
     }
 
-    const detail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`, null, kitchens.A.token);
+    const detail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`, null, supplier.token);
     const state = detail.body.data;
     assert(state.currentQty === 500, 'Aggregate reaches exactly 500 kg');
     assert(state.progressPercentage === 100, 'Progress bar reads 100%');
@@ -142,7 +142,7 @@ async function run() {
       assert(paid.status === 200 && paid.body.data.paymentStatus === 'PAID', `Supplier settles kitchen ${key}'s payment (PAID)`);
     }
 
-    const finalDetail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`, null, kitchens.A.token);
+    const finalDetail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`, null, supplier.token);
     const statuses = finalDetail.body.data.orders
       .map((o) => o.paymentStatus)
       .sort();
@@ -163,11 +163,8 @@ async function run() {
     );
     assert(intent.status === 200, 'Kitchen C can request a payment intent (HTTP 200)');
     assert(intent.body.data.amount === 3000, 'Intent charges exactly the pledged amount (Rs 3,000)');
-    assert(intent.body.data.payeeVpa === 'freshfoods@okicici', 'Payee is the supplier UPI VPA');
-    assert(
-      intent.body.data.apps.some((a) => a.uri.startsWith('tez://upi/pay?')),
-      'Google Pay deep link is composed by the server'
-    );
+    assert(intent.body.data.mode === 'DEMO' && intent.body.data.payeeVpa === null && !intent.body.data.apps.length,
+      'Demo payment contains no real transfer instructions');
 
     const foreignIntent = await request(
       baseUrl,

@@ -19,27 +19,41 @@ services:
       retries: 10
       start_period: 30s
 
+  migrate:
+    build: .
+    restart: "no"
+    command: ["node", "src/db/migrate.js"]
+    environment:
+      DB_HOST: db
+      DB_USER: root
+      DB_PASSWORD: ${DB_PASSWORD:?set the original MySQL root password}
+      DB_NAME: ${DB_NAME:-cobuy_db}
+      PROVISION_APP_USER: "1"
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?generate with openssl rand -hex 32}
+    depends_on:
+      db:
+        condition: service_healthy
+
   app:
     build: .
     restart: unless-stopped
     env_file: .env
     environment:
-      # Inside the compose network the database is reachable as `db`, so the
-      # Prisma URL (which the .env file points at localhost) is rebuilt here.
+      NODE_ENV: production
       DB_HOST: db
       DB_PORT: 3306
-      # These two must match the credentials MySQL was created with, so they
-      # are taken from the same interpolation as the db service above.
-      DB_USER: ${DB_USER:-root}
-      DB_PASSWORD: ${DB_PASSWORD}
+      DB_USER: cobuy_app
+      DB_PASSWORD: ${APP_DB_PASSWORD}
+      MIGRATION_DB_USER: ""
+      MIGRATION_DB_PASSWORD: ""
       PORT: 5055
       TRUST_PROXY: "1"
-      DATABASE_URL: mysql://${DB_USER:-root}:${DB_PASSWORD}@db:3306/${DB_NAME:-cobuy_db}
+      DATABASE_URL: mysql://cobuy_app:${APP_DB_PASSWORD}@db:3306/${DB_NAME:-cobuy_db}
     ports:
-      - "5055:5055"
+      - "127.0.0.1:5055:5055"
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   # Optional: automatic HTTPS via Let's Encrypt. Needs DOMAIN in .env and
   # ports 80/443 open in the firewall.

@@ -139,8 +139,8 @@ async function runSessionReuseTests() {
       rotated.body.data.accessToken
     );
     assert(
-      meWithKilledAccessToken.status === 200,
-      'Access tokens are stateless and stay valid for their 15 minutes after the session is ended'
+      meWithKilledAccessToken.status === 401,
+      'Ending the session immediately invalidates its access token'
     );
 
     // ------------------------------------------------------------------------
