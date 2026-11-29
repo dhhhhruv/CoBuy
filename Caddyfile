@@ -1,0 +1,6 @@
+# Caddy fetches and renews the Let's Encrypt certificate automatically.
+# DOMAIN comes from the environment (see docker-compose.yml).
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy app:5055
+}

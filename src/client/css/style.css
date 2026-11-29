@@ -349,35 +349,6 @@ body {
 }
 
 /* --------------------------------------------------------------------------
-   10. HEALTH BANNER
-   -------------------------------------------------------------------------- */
-.health-banner {
-  background-color: var(--card);
-  border-bottom: 1px solid var(--border);
-  color: var(--text-2);
-  font-size: var(--text-12);
-  padding: 6px var(--gap-28);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--gap-8);
-  flex-wrap: wrap;
-  cursor: pointer;
-}
-
-.health-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  margin-right: 6px;
-  flex-shrink: 0;
-}
-
-.health-dot.up   { background-color: var(--fill); }
-.health-dot.down { background-color: var(--danger); }
-
-/* --------------------------------------------------------------------------
    11. FORMS
    -------------------------------------------------------------------------- */
 .form-group {
@@ -497,8 +468,7 @@ textarea.form-control {
   .grid-2, .grid-3, .grid-4 {
     grid-template-columns: 1fr;
   }
-  .container,
-  .health-banner {
+  .container {
     padding-left: var(--gap-16);
     padding-right: var(--gap-16);
   }

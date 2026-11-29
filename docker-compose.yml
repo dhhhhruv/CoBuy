@@ -1,0 +1,67 @@
+# ============================================================================
+# CoBuy deployment stack
+#   docker compose up -d --build                    # app + MySQL on :5055
+#   docker compose --profile https up -d --build    # adds Caddy on :80/:443
+# ============================================================================
+services:
+  db:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      MYSQL_DATABASE: ${DB_NAME:-cobuy_db}
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${DB_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Inside the compose network the database is reachable as `db`, so the
+      # Prisma URL (which the .env file points at localhost) is rebuilt here.
+      DB_HOST: db
+      DB_PORT: 3306
+      # These two must match the credentials MySQL was created with, so they
+      # are taken from the same interpolation as the db service above.
+      DB_USER: ${DB_USER:-root}
+      DB_PASSWORD: ${DB_PASSWORD}
+      PORT: 5055
+      TRUST_PROXY: "1"
+      DATABASE_URL: mysql://${DB_USER:-root}:${DB_PASSWORD}@db:3306/${DB_NAME:-cobuy_db}
+    ports:
+      - "5055:5055"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Optional: automatic HTTPS via Let's Encrypt. Needs DOMAIN in .env and
+  # ports 80/443 open in the firewall.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    environment:
+      # Only read when the https profile is enabled; an empty value makes
+      # Caddy fail loudly instead of taking the whole stack down.
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+
+volumes:
+  db_data:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,12 @@
+node_modules
+npm-debug.log
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.DS_Store
+docs
+tests
+cobuy_er_diagram_v2.jpeg
+*.log

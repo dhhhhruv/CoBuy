@@ -8,7 +8,6 @@ import { Router } from './router.js';
 import { store } from './state.js';
 import { api } from './api/client.js';
 import { renderNavbar, bindNavbarEvents } from './components/Navbar.js';
-import { initHealthCheck } from './components/HealthBanner.js';
 
 // Pages
 import { renderAuthPage, bindAuthEvents } from './pages/AuthPage.js';
@@ -185,7 +184,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   router.setContainer(document.getElementById('view-container'));
   store.subscribe(() => updateNav());
-  initHealthCheck();
 
   // A failed refresh means the session is over; drop local state and force auth.
   window.addEventListener('cobuy:session-expired', () => {
