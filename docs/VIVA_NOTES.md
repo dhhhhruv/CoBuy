@@ -116,9 +116,14 @@ makes offline guessing expensive. Encryption would be reversible with the key,
 which is exactly what we must avoid.
 
 **Why dual tokens?** A short-lived JWT access token (15 min) limits the damage if
-it leaks. The refresh token (7 days) is opaque and stored only as a SHA-256 hash,
-so a database dump cannot be replayed. Every refresh rotates the token, so an old
-token stops working once used.
+it leaks. The refresh token is opaque and stored only as a SHA-256 hash, so a
+database dump cannot be replayed. Every refresh rotates the token, so an old
+token stops working once used. Sessions slide: each rotation renews the window,
+so a user stays signed in until they log out rather than every eight days. Each
+sign-in is a token family (`family_id`), and replaying an already-rotated token
+revokes the whole family - that is reuse detection, the standard answer to a
+stolen refresh token. A 30 second grace window keeps two browser tabs from
+ending each other's session.
 
 **Why does `owner_id` come from the JWT and not the body?** Otherwise any
 authenticated user could create or edit a profile on behalf of another owner just

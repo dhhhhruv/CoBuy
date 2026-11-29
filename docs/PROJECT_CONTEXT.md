@@ -760,12 +760,17 @@ tables.
 
 ### 10.1 Why the running schema has nine tables
 
-`REFRESH_TOKENS(token_id, user_id, token_hash, expires_at, revoked, created_at)`
-was added for dual-token authentication:
+`REFRESH_TOKENS(token_id, user_id, family_id, token_hash, expires_at, revoked,
+revoked_at, created_at)` was added for dual-token authentication:
 
 - `JWT` access tokens expire after 15 minutes.
-- Refresh tokens (7 days) are opaque random values; only their SHA-256 hash is stored.
-- Rotation invalidates the old refresh token on every exchange, and logout revokes it.
+- Refresh tokens are opaque random values; only their SHA-256 hash is stored.
+- Sessions slide: rotation issues a replacement with a fresh 180-day idle window,
+  so users stay signed in until they log out (`JWT_REFRESH_EXPIRES_IN_DAYS`).
+- `family_id` groups every rotation of one sign-in. Replaying an already-rotated
+  token revokes the whole family (reuse detection); logout revokes its own token.
+- Expired rows for a user are deleted when their next token is issued, so a
+  long-lived session table does not grow without bound.
 - `user_id` references `USERS(user_id)` with `ON DELETE CASCADE`.
 
 This is an authentication concern, not a change to the procurement model. The

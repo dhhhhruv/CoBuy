@@ -214,6 +214,8 @@ set `TRUST_PROXY=1` so the real client address is used instead of the proxy's.
 - **Owner:** Dhruv (Database & Auth)
 - **Auth:** None (Public)
 - **Description:** Rotates the refresh token (revokes current, issues new) and provides a new 15-minute JWT Access Token.
+- **Session lifetime:** sessions slide. Every rotation restarts the full refresh window (180 days idle by default, `JWT_REFRESH_EXPIRES_IN_DAYS`), so a user who keeps using CoBuy stays signed in until they call logout. Each sign-in starts its own token family, so ending one session never ends another.
+- **Reuse detection:** a refresh token that has already been rotated is held by two parties. Presenting it again (outside a 30 second window that forgives two tabs refreshing at once) revokes every token in that sign-in's family and answers `REFRESH_TOKEN_REUSED`.
 
 #### Request Body:
 ```json
@@ -246,6 +248,18 @@ set `TRUST_PROXY=1` so the real client address is used instead of the proxy's.
   }
 }
 ```
+
+#### Error: `401 Unauthorized` (reuse detected)
+```json
+{
+  "success": false,
+  "error": {
+    "code": "REFRESH_TOKEN_REUSED",
+    "message": "This session token was already replaced, so the session has been ended for safety. Please sign in again."
+  }
+}
+```
+The client treats both as the end of the session: it clears the stored tokens and sends the user to sign in.
 
 ---
 

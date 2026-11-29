@@ -44,7 +44,11 @@ function resolveJwtSecret() {
 const JWT_SECRET = resolveJwtSecret();
 const JWT_ACCESS_EXPIRES_IN = process.env.JWT_ACCESS_EXPIRES_IN || '15m';
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '24h';
-const REFRESH_TOKEN_DAYS = parseInt(process.env.JWT_REFRESH_EXPIRES_IN_DAYS || '7', 10);
+// Sessions are meant to survive between visits: the window is refreshed on every
+// rotation, so a user who keeps using CoBuy never has to sign in again. Signing
+// out is what ends a session; a long idle window (180 days) only reaps sessions
+// that were abandoned, not ones the user chose to end.
+const REFRESH_TOKEN_DAYS = parseInt(process.env.JWT_REFRESH_EXPIRES_IN_DAYS || '180', 10);
 const SALT_ROUNDS = 10;
 
 /**

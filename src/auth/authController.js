@@ -24,8 +24,11 @@ const ALLOWED_ROLES = ['restaurant_owner', 'supplier'];
 /**
  * Helper to atomically generate both Access and Refresh tokens for a user.
  * Stores the SHA-256 hash of the refresh token in the database.
+ *
+ * familyId groups every rotation of one sign-in. A new sign-in starts a new
+ * family, so ending one device's session never touches another's.
  */
-async function issueTokenPair(user, roles) {
+async function issueTokenPair(user, roles, familyId = crypto.randomUUID()) {
   const payload = {
     userId: user.user_id,
     username: user.username,
@@ -36,10 +39,17 @@ async function issueTokenPair(user, roles) {
   const accessToken = generateAccessToken(payload);
   const refreshData = generateRefreshToken();
 
+  // A session that never idles out must not grow the table without bound: drop
+  // this user's rows that are already past their window before adding another.
+  await prisma.refresh_tokens.deleteMany({
+    where: { user_id: user.user_id, expires_at: { lt: new Date() } }
+  });
+
   await prisma.refresh_tokens.create({
     data: {
       token_id: crypto.randomUUID(),
       user_id: user.user_id,
+      family_id: familyId,
       token_hash: refreshData.tokenHash,
       expires_at: refreshData.expiresAt,
       revoked: false
@@ -281,8 +291,23 @@ async function login(req, res) {
 }
 
 /**
+ * Two tabs can present the same refresh token within the same second. A replay
+ * inside this window is refused but treated as that harmless race, because the
+ * legitimate client has already stored the replacement token. Anything older is
+ * treated as a stolen token being replayed and ends the whole token family.
+ * REFRESH_REUSE_GRACE_SECONDS overrides the 30 second default.
+ */
+function reuseGraceMs() {
+  const seconds = Number(process.env.REFRESH_REUSE_GRACE_SECONDS);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  return 30 * 1000;
+}
+
+/**
  * POST /api/users/refresh
  * Exchanges a valid Refresh Token for a new Access Token with token rotation.
+ * Sessions slide: every rotation renews the full refresh window, so a user who
+ * keeps using CoBuy stays signed in until they log out.
  */
 async function refresh(req, res) {
   const { refreshToken } = req.body;
@@ -298,6 +323,16 @@ async function refresh(req, res) {
     });
   }
 
+  const rejectInvalid = () =>
+    res.status(401).json({
+      success: false,
+      error: {
+        code: 'INVALID_REFRESH_TOKEN',
+        message: 'Refresh token is invalid, expired, or has been revoked'
+      },
+      timestamp: new Date().toISOString()
+    });
+
   try {
     const hashed = hashToken(refreshToken.trim());
 
@@ -312,28 +347,62 @@ async function refresh(req, res) {
       }
     });
 
-    // Verify token exists, has not been revoked, and is not expired
-    if (!storedToken || storedToken.revoked || new Date(storedToken.expires_at) < new Date()) {
+    if (!storedToken) return rejectInvalid();
+
+    const now = new Date();
+
+    // Reuse detection. Rotation revokes a token the moment it is exchanged, so a
+    // token that is presented again after that means two parties hold it: the
+    // real client and a copy. The safe answer is to end every token in the chain.
+    if (storedToken.revoked) {
+      const revokedAt = storedToken.revoked_at ? new Date(storedToken.revoked_at).getTime() : 0;
+      const benignRace = revokedAt > 0 && now.getTime() - revokedAt < reuseGraceMs();
+
+      if (benignRace) return rejectInvalid();
+
+      await prisma.refresh_tokens.updateMany({
+        where: { family_id: storedToken.family_id, revoked: false },
+        data: { revoked: true, revoked_at: now }
+      });
+
+      console.warn(
+        `[Auth] Refresh token reuse detected for user ${storedToken.user_id}; ` +
+          `revoked token family ${storedToken.family_id}.`
+      );
+
       return res.status(401).json({
         success: false,
         error: {
-          code: 'INVALID_REFRESH_TOKEN',
-          message: 'Refresh token is invalid, expired, or has been revoked'
+          code: 'REFRESH_TOKEN_REUSED',
+          message:
+            'This session token was already replaced, so the session has been ended for safety. Please sign in again.'
         },
         timestamp: new Date().toISOString()
       });
     }
 
+    if (new Date(storedToken.expires_at) <= now) {
+      await prisma.refresh_tokens.updateMany({
+        where: { token_id: storedToken.token_id, revoked: false },
+        data: { revoked: true, revoked_at: now }
+      });
+      return rejectInvalid();
+    }
+
+    // Claim the token atomically: only one concurrent request can rotate it, so
+    // two parallel refreshes cannot both mint a live token from one chain.
+    const claimed = await prisma.refresh_tokens.updateMany({
+      where: { token_id: storedToken.token_id, revoked: false },
+      data: { revoked: true, revoked_at: now }
+    });
+
+    if (claimed.count === 0) return rejectInvalid();
+
     const user = storedToken.users;
     const roles = user.user_roles.map(r => r.role_name);
 
-    // Refresh Token Rotation: Revoke previous token and issue a fresh pair
-    await prisma.refresh_tokens.update({
-      where: { token_id: storedToken.token_id },
-      data: { revoked: true }
-    });
-
-    const newTokens = await issueTokenPair(user, roles);
+    // Same family, fresh window: this is the rotation that keeps the user signed in.
+    const newTokens = await issueTokenPair(user, roles, storedToken.family_id);
 
     return res.status(200).json({
       success: true,
@@ -365,7 +434,7 @@ async function logout(req, res) {
       const hashed = hashToken(refreshToken.trim());
       await prisma.refresh_tokens.updateMany({
         where: { token_hash: hashed },
-        data: { revoked: true }
+        data: { revoked: true, revoked_at: new Date() }
       });
     }
 
