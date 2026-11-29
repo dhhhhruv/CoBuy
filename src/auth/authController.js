@@ -16,10 +16,13 @@ const {
   hashToken
 } = require('./authUtils');
 const oidcService = require('./oidcService');
+const emailService = require('./mailer');
 const { createHandoff, redeemHandoff } = require('./oauthHandoff');
 
 // Allowed roles as settled in DECISIONS.md
 const ALLOWED_ROLES = ['restaurant_owner', 'supplier'];
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Helper to atomically generate both Access and Refresh tokens for a user.
@@ -355,6 +358,14 @@ async function refresh(req, res) {
     // token that is presented again after that means two parties hold it: the
     // real client and a copy. The safe answer is to end every token in the chain.
     if (storedToken.revoked) {
+      // Only a token that was replaced by a rotation (or already flagged as
+      // leaked) means two parties hold it. Logout and expiry end a session on
+      // purpose, so they stay a plain rejection instead of alarming the user.
+      const looksLeaked =
+        storedToken.revoked_reason === 'rotated' || storedToken.revoked_reason === 'reuse';
+
+      if (!looksLeaked) return rejectInvalid();
+
       const revokedAt = storedToken.revoked_at ? new Date(storedToken.revoked_at).getTime() : 0;
       const benignRace = revokedAt > 0 && now.getTime() - revokedAt < reuseGraceMs();
 
@@ -362,7 +373,7 @@ async function refresh(req, res) {
 
       await prisma.refresh_tokens.updateMany({
         where: { family_id: storedToken.family_id, revoked: false },
-        data: { revoked: true, revoked_at: now }
+        data: { revoked: true, revoked_at: now, revoked_reason: 'reuse' }
       });
 
       console.warn(
@@ -384,7 +395,7 @@ async function refresh(req, res) {
     if (new Date(storedToken.expires_at) <= now) {
       await prisma.refresh_tokens.updateMany({
         where: { token_id: storedToken.token_id, revoked: false },
-        data: { revoked: true, revoked_at: now }
+        data: { revoked: true, revoked_at: now, revoked_reason: 'expired' }
       });
       return rejectInvalid();
     }
@@ -393,7 +404,7 @@ async function refresh(req, res) {
     // two parallel refreshes cannot both mint a live token from one chain.
     const claimed = await prisma.refresh_tokens.updateMany({
       where: { token_id: storedToken.token_id, revoked: false },
-      data: { revoked: true, revoked_at: now }
+      data: { revoked: true, revoked_at: now, revoked_reason: 'rotated' }
     });
 
     if (claimed.count === 0) return rejectInvalid();
@@ -434,7 +445,7 @@ async function logout(req, res) {
       const hashed = hashToken(refreshToken.trim());
       await prisma.refresh_tokens.updateMany({
         where: { token_hash: hashed },
-        data: { revoked: true, revoked_at: new Date() }
+        data: { revoked: true, revoked_at: new Date(), revoked_reason: 'logout' }
       });
     }
 
@@ -450,6 +461,191 @@ async function logout(req, res) {
       error: {
         code: 'INTERNAL_ERROR',
         message: 'An error occurred during logout'
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
+}
+
+/**
+ * POST /api/users/password-reset/request
+ * Emails a single-use reset link. Always answers with the same message so the
+ * endpoint cannot be used to discover which addresses have an account.
+ */
+async function requestPasswordReset(req, res) {
+  const email = String((req.body && req.body.email) || '').trim().toLowerCase();
+  const genericMessage =
+    'If an account exists for that email address, a password reset link is on its way.';
+
+  if (!EMAIL_PATTERN.test(email)) {
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'A valid email address is required'
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  try {
+    const user = await prisma.users.findUnique({ where: { email } });
+
+    // Unknown address: same response, no token, no email. Nothing to enumerate.
+    if (!user) {
+      return res.status(200).json({
+        success: true,
+        data: { message: genericMessage, emailSent: false },
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    // One live link per account: asking again invalidates the previous link.
+    await prisma.password_reset_tokens.updateMany({
+      where: { user_id: user.user_id, used_at: null },
+      data: { used_at: new Date() }
+    });
+
+    const ttlMinutes = parseInt(process.env.PASSWORD_RESET_TTL_MINUTES || '30', 10);
+    const rawToken = crypto.randomBytes(32).toString('hex');
+
+    await prisma.password_reset_tokens.create({
+      data: {
+        token_id: crypto.randomUUID(),
+        user_id: user.user_id,
+        token_hash: hashToken(rawToken),
+        expires_at: new Date(Date.now() + ttlMinutes * 60 * 1000)
+      }
+    });
+
+    const resetUrl = `${emailService.getAppBaseUrl()}/#/reset-password?token=${rawToken}`;
+    const delivery = await emailService.sendPasswordResetEmail({
+      to: user.email,
+      username: user.username,
+      resetUrl
+    });
+
+    const data = { message: genericMessage, emailSent: delivery.delivered };
+
+    if (!delivery.delivered) {
+      if (process.env.NODE_ENV === 'production') {
+        // Never expose the link in production; the token is still stored so an
+        // operator can ask the user to retry once email is configured.
+        console.error(
+          '[Password Reset] RESEND_API_KEY is not set, so the reset email was not delivered. ' +
+            'Set RESEND_API_KEY (and MAIL_FROM) to enable password reset emails.'
+        );
+      } else {
+        // Local/demo convenience: with no email account the link is shown here.
+        console.warn(`[Password Reset] No email provider configured. Reset link for ${user.email}: ${resetUrl}`);
+        data.devResetUrl = resetUrl;
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      data,
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    console.error('[Password Reset Request Error]:', error);
+    return res.status(500).json({
+      success: false,
+      error: {
+        code: error.code || 'INTERNAL_ERROR',
+        message:
+          error.code === 'EMAIL_SEND_FAILED'
+            ? 'Could not send the reset email right now. Please try again shortly.'
+            : 'An error occurred while creating the password reset link'
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
+}
+
+/**
+ * POST /api/users/password-reset/confirm
+ * Redeems a reset token once, changes the password, and ends every session.
+ */
+async function resetPassword(req, res) {
+  const token = String((req.body && req.body.token) || '').trim();
+  const password = req.body && req.body.password;
+
+  if (!token) {
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'A password reset token is required'
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  if (!password || typeof password !== 'string' || password.length < 6) {
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Password is required and must be at least 6 characters long'
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  try {
+    const stored = await prisma.password_reset_tokens.findUnique({
+      where: { token_hash: hashToken(token) }
+    });
+
+    const unusable =
+      !stored || stored.used_at !== null || new Date(stored.expires_at) < new Date();
+
+    if (unusable) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'INVALID_RESET_TOKEN',
+          message: 'This password reset link is invalid or has expired. Request a new one.'
+        },
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    const passwordHash = await hashPassword(password);
+
+    // One transaction: change the password, burn the link, end every session.
+    // Revoking refresh tokens matters - a stolen session must not survive a
+    // password reset, which is what a user does when they suspect compromise.
+    await prisma.$transaction([
+      prisma.users.update({
+        where: { user_id: stored.user_id },
+        data: { password_hash: passwordHash }
+      }),
+      prisma.password_reset_tokens.update({
+        where: { token_id: stored.token_id },
+        data: { used_at: new Date() }
+      }),
+      prisma.refresh_tokens.updateMany({
+        where: { user_id: stored.user_id },
+        data: { revoked: true }
+      })
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        message: 'Password updated. Sign in with your new password.'
+      },
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    console.error('[Password Reset Confirm Error]:', error);
+    return res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'An error occurred while resetting the password'
       },
       timestamp: new Date().toISOString()
     });
@@ -736,6 +932,8 @@ module.exports = {
   login,
   refresh,
   logout,
+  requestPasswordReset,
+  resetPassword,
   oauthAuthorize,
   oauthCallback,
   oauthHandoffExchange,

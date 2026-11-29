@@ -5,6 +5,13 @@
 // ============================================================================
 
 /**
+ * The pledge cluster rule. The cluster itself is 5 km; the extra 200 m absorbs
+ * the GPS accuracy of a phone standing at the edge of the zone, so a kitchen
+ * that is genuinely ~5 km away is not rejected by measurement noise.
+ */
+const PLEDGE_RADIUS_METERS = 5200;
+
+/**
  * Validates GPS coordinates.
  * @param {number} latitude - WGS 84 latitude (-90 to +90)
  * @param {number} longitude - WGS 84 longitude (-180 to +180)
@@ -62,6 +69,7 @@ function haversineDistanceMeters(lat1, lon1, lat2, lon2) {
 }
 
 module.exports = {
+  PLEDGE_RADIUS_METERS,
   validateCoordinates,
   formatPointWKT,
   haversineDistanceMeters

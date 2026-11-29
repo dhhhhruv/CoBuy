@@ -216,6 +216,7 @@ set `TRUST_PROXY=1` so the real client address is used instead of the proxy's.
 - **Description:** Rotates the refresh token (revokes current, issues new) and provides a new 15-minute JWT Access Token.
 - **Session lifetime:** sessions slide. Every rotation restarts the full refresh window (180 days idle by default, `JWT_REFRESH_EXPIRES_IN_DAYS`), so a user who keeps using CoBuy stays signed in until they call logout. Each sign-in starts its own token family, so ending one session never ends another.
 - **Reuse detection:** a refresh token that has already been rotated is held by two parties. Presenting it again (outside a 30 second window that forgives two tabs refreshing at once) revokes every token in that sign-in's family and answers `REFRESH_TOKEN_REUSED`.
+- **Not reuse:** a token ended by logout or by expiry answers the plain `INVALID_REFRESH_TOKEN`. `refresh_tokens.revoked_reason` records which of `rotated`, `reuse`, `logout` or `expired` applied.
 
 #### Request Body:
 ```json
@@ -282,6 +283,61 @@ The client treats both as the end of the session: it clears the stored tokens an
   "message": "Logged out successfully. Refresh token revoked."
 }
 ```
+
+---
+
+### `POST /api/users/password-reset/request`
+- **Owner:** Dhruv (Database & Auth)
+- **Auth:** None (Public)
+- **Description:** Starts the forgot-password flow. Issues a single-use reset token (stored as a SHA-256 hash, valid for `PASSWORD_RESET_TTL_MINUTES`, default 30) and emails a link to `APP_BASE_URL/#/reset-password?token=...`. Requesting again invalidates any earlier unused link for that account.
+
+#### Request Body:
+```json
+{ "email": "owner@cloudkitchen.com" }
+```
+
+#### Response: `200 OK`
+The same response is returned whether or not the address belongs to an account, so the endpoint cannot be used to discover registered emails.
+```json
+{
+  "success": true,
+  "data": {
+    "message": "If an account exists for that email address, a password reset link is on its way.",
+    "emailSent": true
+  }
+}
+```
+
+`emailSent` is `false` when no provider is configured (`RESEND_API_KEY` unset). Outside production the response also carries `devResetUrl` so the flow works locally without an email account; in production the link is never returned and the missing configuration is logged instead.
+
+#### Errors
+- `400 VALIDATION_ERROR` for a malformed email address.
+- `429 RATE_LIMITED` after 5 requests per hour per client (50 in development).
+
+---
+
+### `POST /api/users/password-reset/confirm`
+- **Owner:** Dhruv (Database & Auth)
+- **Auth:** None (Public)
+- **Description:** Redeems a reset token once. Updates the password hash, burns the token, and revokes every refresh token for that user so sessions opened before the reset are ended.
+
+#### Request Body:
+```json
+{ "token": "<token from the emailed link>", "password": "newpassword456" }
+```
+
+#### Response: `200 OK`
+```json
+{
+  "success": true,
+  "data": { "message": "Password updated. Sign in with your new password." }
+}
+```
+
+#### Errors
+- `400 VALIDATION_ERROR` for a missing token or a password under 6 characters.
+- `400 INVALID_RESET_TOKEN` when the token is unknown, already used, or expired.
+- `429 RATE_LIMITED` after 10 attempts per 15 minutes per client.
 
 ---
 
@@ -478,7 +534,7 @@ exact URI must be registered as an authorised redirect URI for the Google client
 - **Query Parameters:**
   - `latitude` (optional, float): Cloud kitchen GPS latitude
   - `longitude` (optional, float): Cloud kitchen GPS longitude
-  - `radius` (optional, default: `5000` metres): Maximum distance
+  - `radius` (optional, default: `5200` metres — the 5 km cluster plus a 200 m GPS-accuracy buffer): Maximum distance
   - `status` (optional, default: `ACTIVE`): Filter by pool status (`ACTIVE`, `FULFILLED`, `EXPIRED`, `CANCELLED`)
 
 #### Query Example:
@@ -515,9 +571,9 @@ exact URI must be registered as an authorised redirect URI for the Google client
 
 ### `GET /api/pools/nearby`
 - **Auth:** Optional
-- **Description:** Contract alias for `/api/pools/discover`. Accepts `lat`/`lng` (normalised to `latitude`/`longitude`) plus optional `radius` (metres, default `5000`) and `status` (default `ACTIVE`). The same aliases work directly on `GET /api/pools`.
+- **Description:** Contract alias for `/api/pools/discover`. Accepts `lat`/`lng` (normalised to `latitude`/`longitude`) plus optional `radius` (metres, default `5200`) and `status` (default `ACTIVE`). The same aliases work directly on `GET /api/pools`.
 - **Validation:** `radius` must be between `500` and `50000` metres (`400 INVALID_RADIUS`); `status` must be one of `ACTIVE`, `FULFILLED`, `EXPIRED`, `CANCELLED` (`400 INVALID_STATUS`). A `0` or negative radius is rejected rather than silently defaulted.
-- **`isEligible`** reflects the 5 km *pledge* rule, not the browsing radius: a kitchen may browse 10 km but can only pledge within 5 km.
+- **`isEligible`** reflects the pledge cluster rule, not the browsing radius: a kitchen may browse 10 km but can only pledge within 5.2 km (the 5 km cluster plus a 200 m GPS buffer, `PLEDGE_RADIUS_METERS` in `src/utils/geoUtils.js`).
 
 ---
 

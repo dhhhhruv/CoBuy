@@ -34,9 +34,10 @@ export function renderPoolCard(pool) {
 
   const statusClass = `badge-status-${String(pool.status || 'ACTIVE').toLowerCase()}`;
   const isActive = pool.status === 'ACTIVE';
-  // Discovery can be widened to 10 km, but pledging stays a 5 km rule. Saying
-  // so on the card avoids a filled pledge form that the API then rejects.
-  const outsidePledgeZone = pool.distanceMeters != null && Number(pool.distanceMeters) > 5000;
+  // Discovery can be widened to 10 km, but pledging stays a 5 km rule (plus the
+  // 200 m GPS buffer the server also applies). Saying so on the card avoids a
+  // filled pledge form that the API then rejects.
+  const outsidePledgeZone = pool.distanceMeters != null && Number(pool.distanceMeters) > 5200;
 
   return `
     <div class="card" data-pool-id="${poolId}" style="display: flex; flex-direction: column; gap: 0.9rem;">
