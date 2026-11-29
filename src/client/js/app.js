@@ -12,6 +12,12 @@ import { renderNavbar, bindNavbarEvents } from './components/Navbar.js';
 // Pages
 import { renderAuthPage, bindAuthEvents } from './pages/AuthPage.js';
 import { renderOAuthCallbackPage, bindOAuthCallbackEvents } from './pages/OAuthCallbackPage.js';
+import {
+  renderForgotPasswordPage,
+  bindForgotPasswordEvents,
+  renderResetPasswordPage,
+  bindResetPasswordEvents
+} from './pages/PasswordResetPage.js';
 import { renderRestaurantDashboardPage } from './pages/RestaurantDashboardPage.js';
 import { renderKitchenProfilePage, bindKitchenProfileEvents } from './pages/KitchenProfilePage.js';
 import { renderPoolDiscoveryPage, bindPoolDiscoveryEvents } from './pages/PoolDiscoveryPage.js';
@@ -43,6 +49,18 @@ function updateNav() {
 router.register('/auth', {
   render: renderAuthPage,
   afterRender: () => bindAuthEvents(router)
+});
+
+// Password reset. Both screens are public: a locked-out user has no session yet.
+router.register('/forgot-password', {
+  render: renderForgotPasswordPage,
+  afterRender: () => bindForgotPasswordEvents()
+});
+
+// The emailed link opens this route with ?token=... in the hash query.
+router.register('/reset-password', {
+  render: (params, query) => renderResetPasswordPage(params, query),
+  afterRender: (params, query) => bindResetPasswordEvents(router, query)
 });
 
 // Google sign-in lands here with a one-time handoff code (see oauthHandoff.js).

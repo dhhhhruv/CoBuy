@@ -60,12 +60,36 @@ const refreshLimiter = limiter({
   max: credentialLimit(60, 600),
   message: 'Too many token refreshes. Try again shortly.'
 });
+// Reset requests send email, so they are capped per hour per address to keep an
+// attacker from using the endpoint as a mail cannon (or burning the quota).
+const passwordResetRequestLimiter = limiter({
+  windowMs: 60 * 60 * 1000,
+  max: credentialLimit(5, 50),
+  message: 'Too many password reset requests. Try again in an hour.'
+});
+const passwordResetConfirmLimiter = limiter({
+  windowMs: 15 * 60 * 1000,
+  max: credentialLimit(10, 100),
+  message: 'Too many password reset attempts. Try again in 15 minutes.'
+});
 
 // 1. Standard Authentication Routes
 router.post('/register', registerLimiter, authController.register);
 router.post('/login', loginLimiter, authController.login);
 router.post('/refresh', refreshLimiter, authController.refresh);
 router.post('/logout', authController.logout);
+
+// 1b. Password reset (forgot password) - public, token-based
+router.post(
+  '/password-reset/request',
+  passwordResetRequestLimiter,
+  authController.requestPasswordReset
+);
+router.post(
+  '/password-reset/confirm',
+  passwordResetConfirmLimiter,
+  authController.resetPassword
+);
 
 // 2. OAuth2 / OpenID Connect (OIDC) Routes
 router.get('/oauth/authorize', authController.oauthAuthorize);

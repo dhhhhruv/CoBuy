@@ -288,6 +288,27 @@ class ApiClient {
     });
   }
 
+  /**
+   * Starts the forgot-password flow. The API answers the same way whether or
+   * not the address exists, so the UI must not imply that an account was found.
+   */
+  async requestPasswordReset(email) {
+    return this.request('/api/users/password-reset/request', {
+      method: 'POST',
+      auth: false,
+      body: { email }
+    });
+  }
+
+  /** Redeems the single-use token from the emailed link. */
+  async confirmPasswordReset(token, password) {
+    return this.request('/api/users/password-reset/confirm', {
+      method: 'POST',
+      auth: false,
+      body: { token, password }
+    });
+  }
+
   async getMe() {
     const data = await this.request('/api/users/me');
     return data.user;
