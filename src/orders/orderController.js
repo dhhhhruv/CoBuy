@@ -155,7 +155,7 @@ async function placeOrder(req, res, next) {
       : readIdentifier(body.restaurantId, 'restaurantId');
 
     // Expiry policy (Decision 7): lazily close stale pools before ordering.
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
 
     // 1. Validation
     const qty = parseQuantity(requestedQty);
@@ -368,7 +368,7 @@ async function placeOrder(req, res, next) {
  */
 async function getMyOrders(req, res, next) {
   try {
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
     const restaurants = await prisma.restaurants.findMany({
       where: { owner_id: req.user.userId },
       select: { restaurant_id: true }
@@ -456,7 +456,7 @@ async function getMyOrders(req, res, next) {
  */
 async function getPoolOrders(req, res, next) {
   try {
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
     const { poolId } = req.params;
 
     const pool = await prisma.buying_pools.findUnique({
@@ -606,7 +606,7 @@ async function issueInstructions(tx, id, userId) {
 
 async function createPaymentIntent(req, res, next) {
   try {
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
     const data = await prisma.$transaction(tx => issueInstructions(tx, req.params.id, req.user.userId));
     res.json({ success: true, data });
   } catch (error) { next(error); }
@@ -619,7 +619,7 @@ async function createPaymentIntent(req, res, next) {
  */
 async function updatePaymentStatus(req, res, next) {
   try {
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
     const { id } = req.params;
     const { paymentStatus, paymentReference } = req.body;
 
@@ -787,7 +787,7 @@ async function updatePaymentStatus(req, res, next) {
  */
 async function updateDeliveryStatus(req, res, next) {
   try {
-    await lifecycle.expireStalePools(prisma);
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
     const { id } = req.params;
     const { deliveryStatus } = req.body;
 
@@ -919,8 +919,12 @@ async function editQuantity(req, res, next) {
     const result = await prisma.$transaction(async tx => {
       const [pool] = await tx.$queryRaw`SELECT status, current_qty, target_moq, unit_price,
         UNIX_TIMESTAMP(expiration_time) AS closes FROM buying_pools WHERE pool_id = ${target.pool_id} FOR UPDATE`;
+      // "now" is read as UTC wall-clock to match how Prisma writes created_at:
+      // on a MySQL server whose session time zone is not UTC, plain
+      // UNIX_TIMESTAMP() is the local wall-clock and would make every recently
+      // placed pledge look overdue by the zone offset.
       const [order] = await tx.$queryRaw`SELECT mo.requested_qty, mo.revision,
-        UNIX_TIMESTAMP(mo.created_at) AS placed, UNIX_TIMESTAMP() AS now_sec
+        UNIX_TIMESTAMP(mo.created_at) AS placed, UNIX_TIMESTAMP(UTC_TIMESTAMP()) AS now_sec
         FROM micro_orders mo JOIN restaurants r ON r.restaurant_id = mo.restaurant_id
         WHERE mo.order_id = ${id} AND r.owner_id = ${req.user.userId} FOR UPDATE`;
       if (!order) throw new AppError('Order not found.', 404, 'ORDER_NOT_FOUND');

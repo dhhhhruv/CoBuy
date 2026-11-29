@@ -281,7 +281,9 @@ async function getPoolById(req, res, next) {
   try {
     const { id } = req.params;
 
-    await lifecycle.expireStalePools(prisma);
+    // A single-pool read must always reflect the current lifecycle, so it opts
+    // out of the 30s sweep throttle that shields the list endpoints from bots.
+    await lifecycle.expireStalePools(prisma, undefined, { force: true });
 
     const pool = await prisma.buying_pools.findUnique({
       where: { pool_id: id },
