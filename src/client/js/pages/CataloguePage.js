@@ -136,14 +136,7 @@ export async function renderCataloguePage() {
         </div>
       </div>
 
-      <div class="card" style="margin-top: 2rem; background: var(--bg);">
-        <h4 style="font-size: 0.95rem; font-weight: 700; margin-bottom: 0.4rem;">Why MOQ is copied into the pool</h4>
-        <p style="font-size: 0.825rem; color: var(--text-2); line-height: 1.6;">
-          <code>target_moq</code> is snapshotted from <code>min_order_qty</code> when a pool is created, so changing the
-          catalogue later never rewrites a pool that kitchens have already joined. Offers that already have pools cannot be
-          deleted (database <code>ON DELETE RESTRICT</code>).
-        </p>
-      </div>
+
     </div>
   `;
 }
@@ -209,7 +202,7 @@ export function bindCatalogueEvents(router) {
           summary[1].textContent = `MOQ ${qty(updated.minOrderQty)} ${updated.unitOfMeasure}`;
         }
 
-        showToast('Offer updated. Existing pools keep their snapshot.', 'success');
+        showToast('Offer updated.', 'success');
         button.textContent = 'Saved';
         setTimeout(() => {
           button.disabled = false;
@@ -226,7 +219,7 @@ export function bindCatalogueEvents(router) {
   document.querySelectorAll('.offer-delete').forEach((button) => {
     button.addEventListener('click', async () => {
       const offerId = button.getAttribute('data-offer-id');
-      if (!window.confirm('Delete this catalogue offer? Offers used by a pool cannot be deleted.')) return;
+      if (!window.confirm('Remove this offer from the catalogue? Its pool history will remain available.')) return;
       button.disabled = true;
       try {
         await api.deleteOffer(offerId);

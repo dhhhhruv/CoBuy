@@ -100,17 +100,18 @@ async function expireStalePools(prisma, now, { force = false } = {}) {
   }
 
   const runSweep = async () => {
-    const result = await prisma.buying_pools.updateMany({
-      where: {
-        status: POOL_STATUSES.ACTIVE,
-        expiration_time: { lte: effectiveNow }
-      },
-      data: { status: POOL_STATUSES.EXPIRED }
-    });
+    // A pool that closed short of its MOQ still fulfils when the supplier set a
+    // lower acceptance floor (minimum_at_close); otherwise it expires.
+    const affected = await prisma.$executeRaw`
+      UPDATE buying_pools
+      SET status = CASE WHEN current_qty >= COALESCE(minimum_at_close, target_moq)
+                        THEN 'FULFILLED' ELSE 'EXPIRED' END
+      WHERE status = 'ACTIVE' AND expiration_time <= ${effectiveNow}
+    `;
     if (!bypassThrottle) {
       lastSweepAtMs = Date.now();
     }
-    return result.count || 0;
+    return Number(affected) || 0;
   };
 
   if (bypassThrottle) {
@@ -121,6 +122,7 @@ async function expireStalePools(prisma, now, { force = false } = {}) {
     inFlightSweep = null;
   });
   return inFlightSweep;
+
 }
 
 /** Status implied by the aggregate quantity against the target MOQ. */

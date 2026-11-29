@@ -556,7 +556,7 @@ exact URI must be registered as an authorised redirect URI for the Google client
 
 ### `DELETE /api/catalogue/:id`
 - **Auth:** Required (`supplier`, owner of the offer)
-- **Error:** `409 CATALOGUE_OFFER_IN_USE` while buying pools reference the offer.
+A supplier can remove an offer once all its pools have closed. An active pool returns `409 CATALOGUE_OFFER_IN_USE`. Removing an offer with history hides it from active listings. Relisting the product preserves the original pool prices and order history.
 
 ---
 
@@ -782,6 +782,18 @@ Codes: `INVALID_QUANTITY`, `POOL_EXPIRED`, `CLUSTER_PROXIMITY_EXCEEDED`.
 ```
 
 ---
+
+### `PATCH /api/orders/:id/quantity`
+
+The owning kitchen submits `requestedQty` and the `revision` from its order history. A successful edit increments the revision. The server closes editing 15 minutes after placement, 30 minutes before expiry, or when the pool closes, whichever comes first. A stale revision or closed window returns 409.
+
+A new pool may include `minimumAtClose`, a positive quantity at or below its target MOQ. At the deadline a pool fulfils if its recorded total meets that published minimum. Omission keeps the original strict MOQ.
+
+### Business reviews and payment modes
+
+A reviewer with the explicitly assigned admin role can read `GET /api/reviews` and submit a decision at `POST /api/reviews/:kind/:id` with `expected` (the displayed version), `decision`, and `note`. The owning kitchen can report an order at `POST /api/orders/:id/report` with a `reason`. Supplier and kitchen contact details are available on their orders.
+
+New orders default to demo mode. A demo intent contains no transfer link. The kitchen can submit `{"paymentStatus":"SUBMITTED","simulate":true}`. Live payment requires verified counterparties and binds the issued payee to the order. Only the supplying business sees all orders in its pool. Kitchens receive their own order details and aggregate pool progress.
 
 ### `PATCH /api/orders/:id/payment`
 - **Auth:** Required — the kitchen that owns the order or the supplier that owns the pool.

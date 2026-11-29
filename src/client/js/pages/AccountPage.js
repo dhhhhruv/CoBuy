@@ -11,6 +11,7 @@ import { escapeHtml } from '../utils/html.js';
 
 const ROLE_LABELS = {
   restaurant_owner: 'Cloud Kitchen',
+  admin: 'Reviewer',
   supplier: 'Supplier'
 };
 
@@ -107,6 +108,7 @@ export async function renderAccountPage() {
   store.setUser(user);
 
   const roles = Array.isArray(user.roles) ? user.roles : [];
+  const reviews = roles.includes('admin') ? await api.request('/api/reviews') : null;
   const role = store.role;
   const isSupplier = role === 'supplier';
 
@@ -122,9 +124,16 @@ export async function renderAccountPage() {
     <div class="container" style="max-width: 760px;">
       <div style="margin-bottom: 1.5rem;">
         <h1 class="page-title">Account details</h1>
-        <p style="color: var(--text-2); margin-top: 0.25rem;">
-          How you sign in to CoBuy, and the business behind this session.
-        </p>
+        ${reviews ? `<section><h2>Business verification</h2>
+          ${reviews.businesses.map(b => `<form class="business-review" data-kind="${b.kind}" data-id="${escapeHtml(b.id)}"
+            data-expected="${escapeHtml(b.version)}">
+            <p><strong>${escapeHtml(b.name)}</strong> · ${b.kind} · ${escapeHtml(b.status)}</p>
+            <p>${escapeHtml([b.email, b.phone, b.payee].filter(Boolean).join(' · '))}</p>
+            <label>Decision <select name="decision"><option>VERIFIED</option><option>SUSPENDED</option><option>PENDING</option></select></label>
+            <label>Review note <input name="note" maxlength="400" placeholder="Independent check performed" required></label>
+            <button class="btn btn-outline">Save review</button></form>`).join('')}
+          <h3>Order reports</h3>${reviews.reports.map(r => `<p>Order ${escapeHtml(r.orderId)} · Supplier ${escapeHtml(r.supplierId)} · ${escapeHtml(r.reason)}</p>`).join('') || 'No reports'}
+          </section>` : ''}
       </div>
 
       <div class="card" style="margin-bottom: 1.5rem;">
@@ -180,6 +189,16 @@ export async function renderAccountPage() {
 }
 
 export function bindAccountPageEvents() {
+  document.querySelectorAll('.business-review').forEach(form => form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const values = new FormData(form);
+    try {
+      await api.request(`/api/reviews/${form.dataset.kind}/${form.dataset.id}`, {
+        method: 'POST', body: { decision: values.get('decision'), note: values.get('note'), expected: form.dataset.expected }
+      });
+      window.location.reload();
+    } catch (error) { showError(error); }
+  }));
   const button = document.getElementById('btn-account-reset');
 
   button?.addEventListener('click', async () => {

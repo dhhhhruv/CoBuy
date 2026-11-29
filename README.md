@@ -208,12 +208,12 @@ cd CoBuy
 # 3. Install dependencies
 npm install
 
-# 4. Create the schema and load demo data
+# 4. Apply retryable schema upgrades; seed only a private demo database
 npm run db:migrate
 npm run db:seed
 
 # 4b. Or wipe everything and reseed in one step (clears test/demo pollution)
-npm run db:reset
+CONFIRM_RESET_DB=cobuy_db npm run db:reset
 
 # 5. Start the server (API + static frontend)
 npm start

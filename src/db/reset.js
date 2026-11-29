@@ -19,7 +19,7 @@ dotenv.config();
 
 async function runReset() {
   console.log('[Reset] Dropping and recreating the CoBuy schema...');
-  await runMigration();
+  await runMigration({ reset: true });
 
   console.log('[Reset] Loading demo data...');
   await runSeed();

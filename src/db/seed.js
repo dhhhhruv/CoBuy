@@ -223,6 +223,7 @@ async function seedOrder({ id, poolId, restaurantId, qty, unitPrice, paymentStat
       restaurant_id: restaurantId,
       requested_qty: qty,
       pledged_amount: Number((qty * unitPrice).toFixed(2)),
+      payment_mode: 'DEMO',
       payment_status: paymentStatus
     }
   });
@@ -258,6 +259,7 @@ async function reconcilePool(poolId) {
 }
 
 async function runSeed() {
+  if (process.env.NODE_ENV === 'production') throw new Error('Public demo accounts can only be seeded in a local demo database.');
   console.log('[Seed] Loading CoBuy demo data...');
 
   await seedUser({

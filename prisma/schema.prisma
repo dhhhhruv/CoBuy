@@ -9,6 +9,7 @@ datasource db {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model buying_pools {
+  minimum_at_close Decimal? @db.Decimal(10, 2)
   pool_id            String               @id @db.Char(36)
   catalogue_id       String               @db.Char(36)
   geographic_zone    Unsupported("point")
@@ -26,6 +27,10 @@ model buying_pools {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model micro_orders {
+  revision Int @default(0)
+  issued_payee String? @db.VarChar(100)
+  issued_name String? @db.VarChar(100)
+  payment_mode String? @default("LIVE") @db.VarChar(10)
   order_id       String       @id @db.Char(36)
   pool_id        String       @db.Char(36)
   restaurant_id  String       @db.Char(36)
@@ -38,6 +43,7 @@ model micro_orders {
   paid_at         DateTime?   @db.Timestamp(0)
   dispatched_at   DateTime?   @db.Timestamp(0)
   received_at     DateTime?   @db.Timestamp(0)
+  report order_reports?
   buying_pools   buying_pools @relation(fields: [pool_id], references: [pool_id], onUpdate: NoAction, map: "fk_orders_pool")
   restaurants    restaurants  @relation(fields: [restaurant_id], references: [restaurant_id], onUpdate: NoAction, map: "fk_orders_restaurant")
 
@@ -46,6 +52,7 @@ model micro_orders {
 }
 
 model products {
+  creator_id String? @db.Char(36)
   product_id         String               @id @db.Char(36)
   product_name       String               @db.VarChar(100)
   unit_of_measure    String               @db.VarChar(20)
@@ -55,6 +62,9 @@ model products {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model restaurants {
+  contact_email String? @db.VarChar(100)
+  contact_phone String? @db.VarChar(24)
+  verification_status String @default("PENDING") @db.VarChar(12)
   restaurant_id  String               @id @db.Char(36)
   owner_id       String               @db.Char(36)
   business_name  String               @db.VarChar(100)
@@ -70,6 +80,7 @@ model restaurants {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model supplier_catalogue {
+  retired_at DateTime? @db.Timestamp(0)
   catalogue_id   String         @id @db.Char(36)
   supplier_id    String         @db.Char(36)
   product_id     String         @db.Char(36)
@@ -84,6 +95,8 @@ model supplier_catalogue {
 }
 
 model suppliers {
+  contact_phone String? @db.VarChar(24)
+  verification_status String @default("PENDING") @db.VarChar(12)
   supplier_id        String               @id @db.Char(36)
   user_id            String               @db.Char(36)
   company_name       String               @db.VarChar(100)
@@ -145,4 +158,23 @@ model users {
   user_roles     user_roles[]
   refresh_tokens refresh_tokens[]
   password_reset_tokens password_reset_tokens[]
+}
+
+model verification_reviews {
+  review_id BigInt @id @default(autoincrement())
+  business_id String @db.Char(36)
+  business_type String @db.VarChar(12)
+  reviewer_id String @db.Char(36)
+  decision String @db.VarChar(12)
+  note String @db.VarChar(400)
+  reviewed_payee String? @db.VarChar(100)
+  created_at DateTime @default(now()) @db.Timestamp(0)
+}
+
+model order_reports {
+  order_id String @id @db.Char(36)
+  reporter_id String @db.Char(36)
+  reason String @db.VarChar(400)
+  created_at DateTime @default(now()) @db.Timestamp(0)
+  order micro_orders @relation(fields: [order_id], references: [order_id], onDelete: Restrict, onUpdate: Restrict)
 }

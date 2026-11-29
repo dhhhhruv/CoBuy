@@ -117,9 +117,7 @@ export function renderPrivacyPage() {
         <li>You can see your own profile, orders and payment references.</li>
         <li>The supplier running a pool can see the orders placed on that pool,
           including your business name, quantity and UTR.</li>
-        <li>Other kitchens in the same pool can see the business name and quantity
-          contributed to that pool — that is how a pool's progress is shown. They
-          cannot see your email, address or payment reference.</li>
+        <li>Other kitchens see pool totals. Your business contacts and payment reference are shared with your order counterparties.</li>
         <li>Nobody outside CoBuy receives your data, except where the law requires it.</li>
       </ul>`
     ),

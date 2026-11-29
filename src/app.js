@@ -76,7 +76,7 @@ app.use(cors({
     return callback(null, !origin || allowedOrigins.has(normalizeOrigin(origin)));
   },
   methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-CoBuy-Session'],
   maxAge: 600
 }));
 
@@ -157,6 +157,7 @@ const apiLimiter = rateLimit({
 // ----------------------------------------------------------------------------
 app.use('/api', noStoreApiResponses);
 app.use('/api', apiLimiter);
+app.use('/api/reviews', require('./profiles/reviews'));
 app.use('/api/users', authRoutes);
 app.use('/api/restaurants', restaurantRoutes);
 app.use('/api/suppliers', supplierRoutes);

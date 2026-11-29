@@ -120,6 +120,8 @@ export async function renderRestaurantDashboardPage() {
           })}
         </div>
       ` : ''}
+
+
     </div>
   `;
 }

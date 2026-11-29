@@ -4,38 +4,15 @@
 -- Owner: Dhruv (Database & Auth)
 -- 
 -- Normalization: Fully normalized to 3NF / BCNF.
--- 10 tables: the 8 core procurement tables plus refresh_tokens and
--- password_reset_tokens (auth extensions).
+-- Procurement, authentication, business reviews and order reports.
 -- ============================================================================
 
--- Ensure the database exists and set the default database
-CREATE DATABASE IF NOT EXISTS cobuy_db
-  CHARACTER SET utf8mb4
-  COLLATE utf8mb4_unicode_ci;
-
-USE cobuy_db;
-
--- ----------------------------------------------------------------------------
--- Safe Teardown: Drop in reverse dependency order (children before parents)
--- ----------------------------------------------------------------------------
-DROP TABLE IF EXISTS password_reset_tokens;
-DROP TABLE IF EXISTS refresh_tokens;
-DROP TABLE IF EXISTS micro_orders;
-DROP TABLE IF EXISTS buying_pools;
-DROP TABLE IF EXISTS supplier_catalogue;
-DROP TABLE IF EXISTS products;
-DROP TABLE IF EXISTS restaurants;
-DROP TABLE IF EXISTS suppliers;
-DROP TABLE IF EXISTS user_roles;
-DROP TABLE IF EXISTS users;
-
--- ============================================================================
 -- 1. USERS Table
 -- Stores credentials and core account information for all participants.
 -- Viva Note: user_id is a UUID (CHAR(36)) instead of an auto-increment integer
 -- so identifiers are globally unique and immune to sequential guessing attacks.
 -- ============================================================================
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
   user_id CHAR(36) NOT NULL,
   username VARCHAR(50) NOT NULL,
   email VARCHAR(100) NOT NULL,
@@ -55,7 +32,7 @@ CREATE TABLE users (
 -- satisfies 1NF (atomic values) and prevents update/delete anomalies.
 -- Composite PK (user_id, role_name) prevents duplicate role assignments.
 -- ============================================================================
-CREATE TABLE user_roles (
+CREATE TABLE IF NOT EXISTS user_roles (
   user_id CHAR(36) NOT NULL,
   role_name VARCHAR(20) NOT NULL,
 
@@ -72,7 +49,7 @@ CREATE TABLE user_roles (
 -- Implements OAuth2 / OIDC token rotation & session management.
 -- Stores cryptographically hashed refresh tokens with expiration and revocation flags.
 -- ============================================================================
-CREATE TABLE refresh_tokens (
+CREATE TABLE IF NOT EXISTS refresh_tokens (
   token_id CHAR(36) NOT NULL,
   user_id CHAR(36) NOT NULL,
   -- Every rotation of one sign-in keeps the same family_id, so a replayed
@@ -106,7 +83,7 @@ CREATE TABLE refresh_tokens (
 -- refresh_tokens, so a database leak cannot be replayed as a reset link.
 -- A row is single-use: used_at is stamped when the password is changed.
 -- ============================================================================
-CREATE TABLE password_reset_tokens (
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
   token_id CHAR(36) NOT NULL,
   user_id CHAR(36) NOT NULL,
   token_hash VARCHAR(255) NOT NULL,
@@ -129,10 +106,13 @@ CREATE TABLE password_reset_tokens (
 -- - location_coord uses POINT with SRID 4326 (standard GPS lat/long on Earth sphere).
 -- - wallet_balance uses DECIMAL(10,2) to eliminate binary floating-point rounding errors.
 -- ============================================================================
-CREATE TABLE restaurants (
+CREATE TABLE IF NOT EXISTS restaurants (
   restaurant_id CHAR(36) NOT NULL,
   owner_id CHAR(36) NOT NULL,
   business_name VARCHAR(100) NOT NULL,
+  contact_email VARCHAR(100) NULL,
+  contact_phone VARCHAR(24) NULL,
+  verification_status VARCHAR(12) NOT NULL DEFAULT 'PENDING',
   location_coord POINT NOT NULL SRID 4326,
   wallet_balance DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   address_text TEXT NULL,
@@ -153,10 +133,12 @@ CREATE TABLE restaurants (
 -- - user_id links a logged-in user to their company record (Decision 2.1).
 -- - warehouse_coord uses POINT with SRID 4326 and a spatial index for fast distance calculations.
 -- ============================================================================
-CREATE TABLE suppliers (
+CREATE TABLE IF NOT EXISTS suppliers (
   supplier_id CHAR(36) NOT NULL,
   user_id CHAR(36) NOT NULL,
   company_name VARCHAR(100) NOT NULL,
+  contact_phone VARCHAR(24) NULL,
+  verification_status VARCHAR(12) NOT NULL DEFAULT 'PENDING',
   contact_email VARCHAR(100) NOT NULL,
   upi_id VARCHAR(100) NULL,          -- UPI VPA kitchens pay into, e.g. freshfoods@okicici
   warehouse_coord POINT NOT NULL SRID 4326,
@@ -176,8 +158,9 @@ CREATE TABLE suppliers (
 -- Viva Note: Price does NOT live here because different suppliers offer the same
 -- product at different rates and MOQs. Keeping product definition separate satisfies 3NF.
 -- ============================================================================
-CREATE TABLE products (
+CREATE TABLE IF NOT EXISTS products (
   product_id CHAR(36) NOT NULL,
+  creator_id CHAR(36) NULL,
   product_name VARCHAR(100) NOT NULL,
   unit_of_measure VARCHAR(20) NOT NULL, -- e.g. 'kg', 'litre', 'crate'
   category VARCHAR(50) NULL,           -- e.g. 'Vegetables', 'Dairy', 'Dry Goods'
@@ -193,11 +176,12 @@ CREATE TABLE products (
 -- Viva Note: UNIQUE(supplier_id, product_id) allows one active offer per supplier-product
 -- pair while allowing suppliers to offer many products, and products to have many suppliers.
 -- ============================================================================
-CREATE TABLE supplier_catalogue (
+CREATE TABLE IF NOT EXISTS supplier_catalogue (
   catalogue_id CHAR(36) NOT NULL,
   supplier_id CHAR(36) NOT NULL,
   product_id CHAR(36) NOT NULL,
   price_per_unit DECIMAL(10,2) NOT NULL,
+  retired_at TIMESTAMP NULL,
   min_order_qty DECIMAL(10,2) NOT NULL,
 
   CONSTRAINT pk_supplier_catalogue PRIMARY KEY (catalogue_id),
@@ -222,13 +206,14 @@ CREATE TABLE supplier_catalogue (
 -- - current_qty tracks aggregate weight and is updated atomically inside transactions.
 -- - geographic_zone defines the centre point for 5 km proximity checks.
 -- ============================================================================
-CREATE TABLE buying_pools (
+CREATE TABLE IF NOT EXISTS buying_pools (
   pool_id CHAR(36) NOT NULL,
   catalogue_id CHAR(36) NOT NULL,
   geographic_zone POINT NOT NULL SRID 4326,
   status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
   current_qty DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   target_moq DECIMAL(10,2) NOT NULL,
+  minimum_at_close DECIMAL(10,2) NULL,
   unit_price DECIMAL(10,2) NOT NULL,
   expiration_time TIMESTAMP NOT NULL,
 
@@ -257,12 +242,16 @@ CREATE TABLE buying_pools (
 -- - delivery_status tracks physical fulfillment after FULFILLED: PENDING -> DISPATCHED -> RECEIVED.
 -- - paid_at / dispatched_at / received_at timestamp each transition for the tracking timeline.
 -- ============================================================================
-CREATE TABLE micro_orders (
+CREATE TABLE IF NOT EXISTS micro_orders (
   order_id CHAR(36) NOT NULL,
   pool_id CHAR(36) NOT NULL,
   restaurant_id CHAR(36) NOT NULL,
   requested_qty DECIMAL(10,2) NOT NULL,
   pledged_amount DECIMAL(10,2) NOT NULL,
+  revision INT NOT NULL DEFAULT 0,
+  issued_payee VARCHAR(100) NULL,
+  issued_name VARCHAR(100) NULL,
+  payment_mode VARCHAR(10) NULL DEFAULT 'LIVE',
   payment_status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
   payment_reference VARCHAR(64) NULL,
   delivery_status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
@@ -288,3 +277,16 @@ CREATE TABLE micro_orders (
   CONSTRAINT chk_orders_delivery_status CHECK (delivery_status IN ('PENDING', 'DISPATCHED', 'RECEIVED'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+
+CREATE TABLE IF NOT EXISTS verification_reviews (
+  review_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  business_id CHAR(36) NOT NULL, business_type VARCHAR(12) NOT NULL,
+  reviewer_id CHAR(36) NOT NULL, decision VARCHAR(12) NOT NULL, note VARCHAR(400) NOT NULL,
+  reviewed_payee VARCHAR(100) NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS order_reports (
+  order_id CHAR(36) PRIMARY KEY, reporter_id CHAR(36) NOT NULL,
+  reason VARCHAR(400) NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (order_id) REFERENCES micro_orders(order_id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

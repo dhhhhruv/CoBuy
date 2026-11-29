@@ -71,6 +71,8 @@ export async function renderPoolDiscoveryPage() {
             )
           : pools.map(renderPoolCard).join('')}
       </div>
+
+
     </div>
   `;
 }

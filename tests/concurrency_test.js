@@ -125,7 +125,7 @@ async function run() {
       assert(first.status === 201, `Round ${round}: Kitchen A pledge accepted (HTTP 201)`);
       assert(second.status === 201, `Round ${round}: Kitchen B pledge accepted (HTTP 201)`);
 
-      const detail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`, null, kitchenTokens.C.token);
+      const detail = await request(baseUrl, 'GET', `/api/pools/${pool.poolId}`, null, supplier.token);
       const poolState = detail.body.data;
       const orderSum = poolState.orders.reduce((sum, o) => sum + o.requestedQty, 0);
 

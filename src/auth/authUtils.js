@@ -83,7 +83,7 @@ function generateToken(payload) {
  * Verifies and decodes a JSON Web Token.
  */
 function verifyToken(token) {
-  return jwt.verify(token, JWT_SECRET);
+  return jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
 }
 
 /**

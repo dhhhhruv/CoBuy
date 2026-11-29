@@ -35,7 +35,7 @@ export async function renderOrdersPage() {
     orderId: escapeHtml(order.orderId),
     poolId: escapeHtml(order.poolId)
   }));
-  const unpaid = orders.filter((order) => order.paymentStatus !== 'PAID');
+  const unpaid = orders.filter((order) => order.paymentStatus !== 'PAID' && order.poolStatus === 'FULFILLED');
   const pendingAmount = unpaid.reduce((sum, order) => sum + order.pledgedAmount, 0);
   const paidAmount = orders
     .filter((order) => order.paymentStatus === 'PAID')
@@ -100,13 +100,6 @@ export async function renderOrdersPage() {
                 const paid = order.paymentStatus === 'PAID';
                 const submitted = order.paymentStatus === 'SUBMITTED';
                 const poolClass = STATUS_CLASS[order.poolStatus] || 'badge-status-active';
-                const createdMs = order.createdAt ? new Date(order.createdAt).getTime() : 0;
-                const expiryMs = order.poolExpirationTime ? new Date(order.poolExpirationTime).getTime() : Infinity;
-                const nowMs = Date.now();
-                const canEditQty = order.poolStatus === 'ACTIVE'
-                  && order.paymentStatus === 'PENDING'
-                  && (nowMs - createdMs <= 15 * 60 * 1000)
-                  && (expiryMs - nowMs >= 30 * 60 * 1000);
                 return `
                   <tr>
                     <td>
@@ -126,7 +119,7 @@ export async function renderOrdersPage() {
                         : ''}
                     </td>
                     <td>
-                      <span class="badge ${PAYMENT_CLASS[order.paymentStatus] || 'badge-status-pending'}">${order.paymentStatus}</span>
+                      <span class="badge ${PAYMENT_CLASS[order.paymentStatus] || 'badge-status-pending'}">${['CANCELLED','EXPIRED'].includes(order.poolStatus) ? 'No payment due' : (order.paymentMode === 'DEMO' ? 'Demo · ' : '') + order.paymentStatus}</span>
                       ${submitted ? `<div style="font-size: 0.68rem; color: var(--text-2); margin-top: 0.25rem;">UTR ${order.paymentReference || ''}</div>` : ''}
                     </td>
                     <td>
@@ -143,13 +136,18 @@ export async function renderOrdersPage() {
                             ? '<span style="color: var(--text-2); font-size: 0.76rem;">Verifying your UTR…</span>'
                             : order.poolStatus === 'FULFILLED'
                               ? `<button class="btn btn-primary btn-sm btn-pay" data-order-id="${order.orderId}">
-                                   Pay ₹${money(order.pledgedAmount)}
+                                   ${order.paymentMode === 'DEMO' ? 'Simulate payment' : 'Pay'} ₹${money(order.pledgedAmount)}
                                  </button>`
-                              : `<span style="color: var(--text-2); font-size: 0.76rem;">Unlocks at MOQ</span>`}
+                              : `<span style="color: var(--text-2); font-size: 0.76rem;">${['EXPIRED','CANCELLED'].includes(order.poolStatus) ? 'No payment due' : 'Awaiting fulfilment'}</span>`}
+                        ${order.poolStatus === 'ACTIVE' && Date.parse(order.editUntil) > Date.now() ? `
+                          <form class="edit-pledge" data-id="${order.orderId}" data-revision="${order.revision}">
+                            <label>Quantity <input aria-label="New pledged quantity" type="number" min="0.01" step="0.01" value="${order.requestedQty}" required></label>
+                            <button class="btn btn-outline btn-sm">Save quantity</button>
+                            <small>Edit until ${new Date(order.editUntil).toLocaleTimeString()}</small>
+                          </form>` : ''}
+                        <small>${escapeHtml([order.supplierContactEmail, order.supplierContactPhone].filter(Boolean).join(' · '))}</small>
+                        <button type="button" class="btn btn-outline btn-sm report-order" data-id="${order.orderId}">Report a problem</button>
                         <button class="btn btn-outline btn-sm btn-track" data-order-id="${order.orderId}">Track order</button>
-                        ${canEditQty
-                          ? `<button class="btn btn-outline btn-sm btn-edit-qty" data-order-id="${order.orderId}" data-current-qty="${order.requestedQty}" data-unit="${order.unitOfMeasure}">Edit Qty</button>`
-                          : ''}
                         ${order.deliveryStatus === 'DISPATCHED'
                           ? `<button class="btn btn-primary btn-sm btn-receive" data-order-id="${order.orderId}">Confirm Receipt</button>`
                           : order.deliveryStatus === 'RECEIVED'
@@ -164,6 +162,8 @@ export async function renderOrdersPage() {
           </table>
         </div>
       `}
+
+
 
       <!-- Track order modal -->
       <div id="modal-track" class="modal-overlay" style="display: none;">
@@ -216,6 +216,23 @@ export async function renderOrdersPage() {
 }
 
 export function bindOrdersEvents(router) {
+  document.querySelectorAll('.edit-pledge').forEach(form => form.addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      await api.request(`/api/orders/${form.dataset.id}/quantity`, { method: 'PATCH', body: {
+        requestedQty: form.querySelector('input').value, revision: Number(form.dataset.revision)
+      } });
+      await router.handleRoute();
+    } catch (error) { showError(error); }
+  }));
+  document.querySelectorAll('.report-order').forEach(button => button.addEventListener('click', async () => {
+    const reason = window.prompt('Describe the problem for the reviewer (up to 400 characters).');
+    if (!reason?.trim()) return;
+    try {
+      await api.request(`/api/orders/${button.dataset.id}/report`, { method: 'POST', body: { reason } });
+      showToast('Report sent for review.', 'success');
+    } catch (error) { showError(error); }
+  }));
   let orders = [];
   let activeOrderId = null;
   let activeIntent = null;
@@ -260,34 +277,6 @@ export function bindOrdersEvents(router) {
         `${order.productName} · ${qty(order.requestedQty)} ${order.unitOfMeasure} · ₹${money(order.pledgedAmount)}`;
       document.getElementById('track-body').innerHTML = renderOrderTracking(order);
       trackModal.style.display = 'flex';
-    });
-  });
-
-  document.querySelectorAll('.btn-edit-qty').forEach((button) => {
-    button.addEventListener('click', async () => {
-      const orderId = button.getAttribute('data-order-id');
-      const currentQty = button.getAttribute('data-current-qty') || '';
-      const unit = button.getAttribute('data-unit') || 'units';
-      const input = window.prompt(`Enter new pledged quantity (${unit}):`, currentQty);
-      if (input === null) return;
-
-      const parsed = Number(input.trim());
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        showToast('Please enter a valid positive quantity.', 'error');
-        return;
-      }
-
-      button.disabled = true;
-      button.textContent = 'Updating...';
-      try {
-        await api.updateOrderQuantity(orderId, parsed);
-        showToast('Order quantity updated.', 'success');
-        await router.handleRoute();
-      } catch (error) {
-        showError(error);
-        button.disabled = false;
-        button.textContent = 'Edit Qty';
-      }
     });
   });
 
@@ -345,6 +334,15 @@ export function bindOrdersEvents(router) {
       try {
         const intent = await api.getPaymentIntent(activeOrderId);
         activeIntent = intent;
+        if (intent.mode === 'DEMO') {
+          if (window.confirm(`Simulate a payment of ₹${money(intent.amount)}? No money will move.`)) {
+            await api.request(`/api/orders/${activeOrderId}/payment`, { method: 'PATCH', body: { paymentStatus: 'SUBMITTED', simulate: true } });
+            showToast('Demo payment submitted.', 'success');
+            await router.handleRoute();
+          }
+          closeUpi();
+          return;
+        }
         document.getElementById('upi-amount').textContent = money(intent.amount);
         document.getElementById('upi-payee').textContent = intent.payeeName;
         document.getElementById('upi-vpa').textContent = intent.payeeVpa;
