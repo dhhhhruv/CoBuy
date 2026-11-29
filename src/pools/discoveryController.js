@@ -7,6 +7,7 @@
 const prisma = require('../db/prisma');
 const { PLEDGE_RADIUS_METERS, validateCoordinates, formatPointWKT } = require('../utils/geoUtils');
 const lifecycle = require('./poolLifecycle');
+const { IDENTIFIER_PATTERN } = require('../middleware/security');
 
 // A discovery radius must be a positive, bounded number. Treating 0 or a
 // negative value as "default" used to hide bad input; a 500 m floor keeps the
@@ -71,6 +72,16 @@ async function discoverNearbyPools(req, res) {
 
     // Mode 1: Discovery based on an existing restaurant ID
     if (restaurantId) {
+      if (!IDENTIFIER_PATTERN.test(String(restaurantId))) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'INVALID_IDENTIFIER',
+            message: 'restaurantId is not a valid identifier'
+          },
+          timestamp: new Date().toISOString()
+        });
+      }
       pools = await prisma.$queryRaw`
         SELECT 
           bp.pool_id AS poolId,
@@ -99,6 +110,7 @@ async function discoverNearbyPools(req, res) {
           AND (${targetStatus} <> 'ACTIVE' OR UNIX_TIMESTAMP(bp.expiration_time) > ${nowEpochSeconds})
           AND ST_Distance_Sphere(r.location_coord, bp.geographic_zone) <= ${maxRadiusMeters}
         ORDER BY distanceMeters ASC
+        LIMIT 200
       `;
     } 
     // Mode 2: Discovery based on arbitrary GPS coordinates
@@ -144,6 +156,7 @@ async function discoverNearbyPools(req, res) {
           AND (${targetStatus} <> 'ACTIVE' OR UNIX_TIMESTAMP(bp.expiration_time) > ${nowEpochSeconds})
           AND ST_Distance_Sphere(ST_GeomFromText(${pointWkt}, 4326), bp.geographic_zone) <= ${maxRadiusMeters}
         ORDER BY distanceMeters ASC
+        LIMIT 200
       `;
     } 
     // Mode 3: If no coordinates or restaurantId provided, check if user is a logged-in restaurant owner
