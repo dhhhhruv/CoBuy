@@ -919,12 +919,8 @@ async function editQuantity(req, res, next) {
     const result = await prisma.$transaction(async tx => {
       const [pool] = await tx.$queryRaw`SELECT status, current_qty, target_moq, unit_price,
         UNIX_TIMESTAMP(expiration_time) AS closes FROM buying_pools WHERE pool_id = ${target.pool_id} FOR UPDATE`;
-      // "now" is read as UTC wall-clock to match how Prisma writes created_at:
-      // on a MySQL server whose session time zone is not UTC, plain
-      // UNIX_TIMESTAMP() is the local wall-clock and would make every recently
-      // placed pledge look overdue by the zone offset.
       const [order] = await tx.$queryRaw`SELECT mo.requested_qty, mo.revision,
-        UNIX_TIMESTAMP(mo.created_at) AS placed, UNIX_TIMESTAMP(UTC_TIMESTAMP()) AS now_sec
+        UNIX_TIMESTAMP(mo.created_at) AS placed, UNIX_TIMESTAMP() AS now_sec
         FROM micro_orders mo JOIN restaurants r ON r.restaurant_id = mo.restaurant_id
         WHERE mo.order_id = ${id} AND r.owner_id = ${req.user.userId} FOR UPDATE`;
       if (!order) throw new AppError('Order not found.', 404, 'ORDER_NOT_FOUND');
