@@ -40,7 +40,31 @@ async function createRestaurant(req, res) {
   }
 
   const cleanName = businessName.trim();
-  const balance = parseFloat(walletBalance) || 0.00;
+  if (cleanName.length > 100) {
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Business name must be 100 characters or fewer'
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  const parsedBalance = walletBalance === undefined || walletBalance === null || walletBalance === ''
+    ? 0.00
+    : Number(walletBalance);
+  if (!Number.isFinite(parsedBalance) || parsedBalance < 0 || parsedBalance > 10000000) {
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'walletBalance must be a non-negative number'
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
+  const balance = Number(parsedBalance.toFixed(2));
   const address = addressText ? addressText.trim() : null;
   const restaurantId = crypto.randomUUID();
   const pointWkt = formatPointWKT(coordCheck.lng, coordCheck.lat);
