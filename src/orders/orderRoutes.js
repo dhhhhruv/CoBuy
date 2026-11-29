@@ -9,6 +9,7 @@ const { authenticate, requireRole } = require('../auth/authMiddleware');
 const { validatePathIds } = require('../middleware/security');
 const {
   placeOrder,
+  updateOrderQuantity,
   getMyOrders,
   getPoolOrders,
   createPaymentIntent,
@@ -20,6 +21,9 @@ const router = express.Router();
 
 // POST /api/orders — Place atomic micro-order (restaurant owners only)
 router.post('/', authenticate, requireRole(['restaurant_owner']), placeOrder);
+
+// PATCH /api/orders/:id — Edit pledged quantity within the limited grace window
+router.patch('/:id', authenticate, requireRole(['restaurant_owner']), validatePathIds('id'), updateOrderQuantity);
 
 // GET /api/orders/my — Restaurant owner's micro-order history
 router.get('/my', authenticate, requireRole(['restaurant_owner']), getMyOrders);

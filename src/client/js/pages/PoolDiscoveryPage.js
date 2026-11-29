@@ -71,15 +71,6 @@ export async function renderPoolDiscoveryPage() {
             )
           : pools.map(renderPoolCard).join('')}
       </div>
-
-      <div class="card" style="margin-top: 2rem; background: var(--bg);">
-        <h4 style="font-size: 0.95rem; font-weight: 700; margin-bottom: 0.4rem;">How the radius filter works</h4>
-        <p style="font-size: 0.825rem; color: var(--text-2); line-height: 1.6;">
-          Distance is computed by MySQL with <code>ST_Distance_Sphere</code> between your kitchen's
-          <code>POINT SRID 4326</code> and the pool's zone centre. Pledging is only permitted within 5 km,
-          even if you widen the view radius — the server re-checks proximity inside the order transaction.
-        </p>
-      </div>
     </div>
   `;
 }

@@ -68,8 +68,11 @@ function featureLabel(feature) {
   const parts = [
     props.name,
     props.housenumber && props.street ? `${props.housenumber} ${props.street}` : props.street,
+    props.locality,
+    props.suburb,
     props.district,
     props.city || props.town || props.village,
+    props.county,
     props.state,
     props.postcode,
     props.country
@@ -177,6 +180,10 @@ export function mountLocationPicker({ id, latInputId, lngInputId, addressInputId
   // Set while we write the address ourselves, so a moveend refresh never
   // stomps text the person typed by hand.
   let addressIsOurs = !addressInput || !addressInput.value.trim();
+  // When the user picks a search result, the map pans to that coordinate and
+  // fires `moveend`. Skip one reverse lookup so Photon /reverse does not
+  // overwrite the exact place name the user just selected.
+  let skipNextReverseLookup = false;
 
   const setStatus = (message) => {
     if (resultsEl) resultsEl.innerHTML = `<div class="location-picker__status">${escapeHtml(message)}</div>`;
@@ -305,11 +312,13 @@ export function mountLocationPicker({ id, latInputId, lngInputId, addressInputId
           const coordinates = featureCoordinates(features[index]);
           if (!coordinates) return;
           const label = featureLabel(features[index]);
-          moveTo(coordinates.lat, coordinates.lng, 17);
           if (label && addressInput) {
             addressInput.value = label;
             addressIsOurs = true;
+            skipNextReverseLookup = true;
+            clearTimeout(addressTimer);
           }
+          moveTo(coordinates.lat, coordinates.lng, 17);
           clearResults();
         });
       });
@@ -409,6 +418,10 @@ export function mountLocationPicker({ id, latInputId, lngInputId, addressInputId
       map.on('moveend', () => {
         const centre = map.getCenter();
         applyCentre(centre.lat, centre.lng);
+        if (skipNextReverseLookup) {
+          skipNextReverseLookup = false;
+          return;
+        }
         scheduleAddressLookup(centre.lat, centre.lng);
       });
 

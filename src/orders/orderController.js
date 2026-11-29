@@ -44,6 +44,11 @@ const MAX_SINGLE_PLEDGE_QTY = Number(process.env.MAX_PLEDGE_QTY || 100000);
 // pledge is refused as a capacity breach rather than silently inflating the pool.
 const MAX_OVERFILL_MULTIPLIER = Number(process.env.POOL_MAX_OVERFILL_MULTIPLIER || 3);
 
+// Limited-time edit window for micro-orders: lets kitchens fix typos/misclicks
+// right after pledging without allowing last-minute pull-outs near pool expiry.
+const ORDER_EDIT_WINDOW_MINUTES = Number(process.env.ORDER_EDIT_WINDOW_MINUTES || 15);
+const ORDER_EDIT_EXPIRY_CUTOFF_MINUTES = Number(process.env.ORDER_EDIT_EXPIRY_CUTOFF_MINUTES || 30);
+
 /**
  * Builds the UPI intent for an unpaid order. The supplier's VPA is the payee;
  * the server composes the link so the browser cannot redirect money elsewhere.
@@ -418,6 +423,7 @@ async function getMyOrders(req, res, next) {
         poolStatus: o.buying_pools?.status,
         poolCurrentQty: Number(o.buying_pools?.current_qty || 0),
         poolTargetMoq: Number(o.buying_pools?.target_moq || 0),
+        poolExpirationTime: o.buying_pools?.expiration_time || null,
         createdAt: o.created_at
       };
     });
@@ -890,8 +896,174 @@ async function updateDeliveryStatus(req, res, next) {
   }
 }
 
+/**
+ * PATCH /api/orders/:id
+ * Allows the owning restaurant to adjust its pledged quantity for a limited
+ * grace window after placing the order (default 15 minutes), provided the pool
+ * is still ACTIVE, payment is PENDING, and pool expiry is at least 30 minutes away.
+ */
+async function updateOrderQuantity(req, res, next) {
+  try {
+    const { id } = req.params;
+    const { requestedQty } = req.body || {};
+
+    if (requestedQty === undefined || requestedQty === null || requestedQty === '') {
+      throw new AppError('requestedQty is required', 400, 'INVALID_INPUT');
+    }
+    if (typeof requestedQty !== 'number' && typeof requestedQty !== 'string') {
+      throw new AppError('requestedQty must be a number', 400, 'INVALID_QUANTITY');
+    }
+    const rawQty = typeof requestedQty === 'string' ? Number(requestedQty.trim()) : requestedQty;
+    if (!Number.isFinite(rawQty) || rawQty <= 0) {
+      throw new AppError('requestedQty must be a positive number', 400, 'INVALID_QUANTITY');
+    }
+    if (rawQty > MAX_SINGLE_PLEDGE_QTY) {
+      throw new AppError(
+        `A single pledge cannot exceed ${MAX_SINGLE_PLEDGE_QTY} units.`,
+        400,
+        'QUANTITY_TOO_LARGE'
+      );
+    }
+    if (Math.abs(rawQty * 100 - Math.round(rawQty * 100)) > 1e-9) {
+      throw new AppError('requestedQty supports at most 2 decimal places', 400, 'INVALID_QUANTITY');
+    }
+    const qty = Math.round(rawQty * 100) / 100;
+
+    const existing = await prisma.micro_orders.findUnique({
+      where: { order_id: id },
+      include: {
+        restaurants: { select: { owner_id: true } }
+      }
+    });
+
+    if (!existing) {
+      throw new AppError('Order not found', 404, 'ORDER_NOT_FOUND');
+    }
+    if (existing.restaurants.owner_id !== req.user.userId) {
+      throw new AppError('You can only edit your own orders', 403, 'FORBIDDEN');
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const lockedPools = await tx.$queryRaw`
+        SELECT pool_id, status, current_qty, target_moq, unit_price,
+               UNIX_TIMESTAMP(expiration_time) AS expiration_epoch
+        FROM buying_pools
+        WHERE pool_id = ${existing.pool_id}
+        FOR UPDATE
+      `;
+
+      if (!lockedPools || lockedPools.length === 0) {
+        throw new AppError('Buying pool not found', 404, 'POOL_NOT_FOUND');
+      }
+      const lockedPool = lockedPools[0];
+
+      const orderRows = await tx.$queryRaw`
+        SELECT order_id, requested_qty, payment_status,
+               UNIX_TIMESTAMP(created_at) AS created_epoch
+        FROM micro_orders
+        WHERE order_id = ${id}
+        FOR UPDATE
+      `;
+      if (!orderRows || orderRows.length === 0) {
+        throw new AppError('Order not found', 404, 'ORDER_NOT_FOUND');
+      }
+      const lockedOrder = orderRows[0];
+
+      if (lockedPool.status !== lifecycle.POOL_STATUSES.ACTIVE) {
+        throw new AppError(`Cannot edit order: Pool is ${lockedPool.status}`, 409, 'INVALID_POOL_STATUS');
+      }
+      if (lockedOrder.payment_status !== PAYMENT_STATUSES.PENDING) {
+        throw new AppError('Cannot edit order after payment has been submitted', 409, 'INVALID_PAYMENT_STATUS');
+      }
+
+      const nowEpoch = Math.floor(Date.now() / 1000);
+      const expirationEpoch = Number(lockedPool.expiration_epoch);
+      if (expirationEpoch <= nowEpoch) {
+        throw new AppError('Cannot edit order: Buying pool has expired', 400, 'POOL_EXPIRED');
+      }
+
+      const elapsedSeconds = nowEpoch - Number(lockedOrder.created_epoch);
+      if (elapsedSeconds > ORDER_EDIT_WINDOW_MINUTES * 60) {
+        throw new AppError(
+          `Pledged quantities can only be edited within ${ORDER_EDIT_WINDOW_MINUTES} minutes of placing the order.`,
+          409,
+          'EDIT_WINDOW_EXPIRED'
+        );
+      }
+
+      const secondsUntilExpiry = expirationEpoch - nowEpoch;
+      if (secondsUntilExpiry < ORDER_EDIT_EXPIRY_CUTOFF_MINUTES * 60) {
+        throw new AppError(
+          `Quantities cannot be edited within ${ORDER_EDIT_EXPIRY_CUTOFF_MINUTES} minutes of pool expiration.`,
+          409,
+          'EDIT_CUTOFF_PASSED'
+        );
+      }
+
+      const oldQty = Number(lockedOrder.requested_qty);
+      const currentPoolQty = Number(lockedPool.current_qty);
+      const targetMoq = Number(lockedPool.target_moq);
+      const newPoolQty = Number((currentPoolQty - oldQty + qty).toFixed(2));
+
+      if (newPoolQty > targetMoq * MAX_OVERFILL_MULTIPLIER) {
+        throw new AppError(
+          `This pledge would take the pool to ${newPoolQty} against an MOQ of ${targetMoq}; ` +
+          `the maximum this pool can hold is ${(targetMoq * MAX_OVERFILL_MULTIPLIER).toFixed(2)}.`,
+          409,
+          'POOL_CAPACITY_EXCEEDED'
+        );
+      }
+
+      const newStatus = lifecycle.statusForQuantity(newPoolQty, targetMoq);
+      if (newStatus !== lockedPool.status) {
+        lifecycle.assertTransition(lockedPool.status, newStatus);
+      }
+
+      const newPledgedAmount = (qty * Number(lockedPool.unit_price)).toFixed(2);
+
+      const updatedOrder = await tx.micro_orders.update({
+        where: { order_id: id },
+        data: {
+          requested_qty: qty,
+          pledged_amount: newPledgedAmount
+        }
+      });
+
+      await tx.buying_pools.update({
+        where: { pool_id: existing.pool_id },
+        data: {
+          current_qty: newPoolQty,
+          status: newStatus
+        }
+      });
+
+      return {
+        updatedOrder,
+        poolStatus: newStatus,
+        poolCurrentQty: newPoolQty.toFixed(2),
+        poolTargetMoq: targetMoq.toFixed(2)
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...orderPayload(result.updatedOrder),
+        poolStatus: result.poolStatus,
+        poolCurrentQty: Number(result.poolCurrentQty),
+        poolTargetMoq: Number(result.poolTargetMoq)
+      },
+      message: `Order quantity updated to ${qty}.`,
+      timestamp: new Date().toISOString()
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   placeOrder,
+  updateOrderQuantity,
   getMyOrders,
   getPoolOrders,
   createPaymentIntent,

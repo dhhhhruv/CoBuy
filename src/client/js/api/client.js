@@ -71,6 +71,7 @@ function normalizeOrder(order, pool = null) {
     poolStatus: order.poolStatus || pool?.status || '',
     poolCurrentQty: order.poolCurrentQty === undefined ? null : num(order.poolCurrentQty),
     poolTargetMoq: order.poolTargetMoq === undefined ? null : num(order.poolTargetMoq),
+    poolExpirationTime: order.poolExpirationTime || pool?.expirationTime || null,
     createdAt: order.createdAt
   };
 }
@@ -475,6 +476,14 @@ class ApiClient {
       method: 'POST',
       body: { poolId, requestedQty: Number(requestedQty) }
     });
+  }
+
+  async updateOrderQuantity(orderId, requestedQty) {
+    const order = await this.request(`/api/orders/${orderId}`, {
+      method: 'PATCH',
+      body: { requestedQty: Number(requestedQty) }
+    });
+    return normalizeOrder(order);
   }
 
   async getMyOrders() {

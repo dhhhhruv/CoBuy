@@ -142,6 +142,24 @@ async function updateProduct(req, res, next) {
       throw new AppError('Product not found', 404, 'PRODUCT_NOT_FOUND');
     }
 
+    // Prevent one supplier from renaming or changing the unit of a shared
+    // product that other suppliers already have active offers on.
+    if (req.user && req.user.userId) {
+      const otherOfferCount = await prisma.supplier_catalogue.count({
+        where: {
+          product_id: id,
+          suppliers: { user_id: { not: req.user.userId } }
+        }
+      });
+      if (otherOfferCount > 0) {
+        throw new AppError(
+          `Cannot update shared product: ${otherOfferCount} other supplier offer(s) already reference it`,
+          409,
+          'PRODUCT_IN_USE'
+        );
+      }
+    }
+
     const data = {};
     if (productName !== undefined) {
       if (typeof productName !== 'string' || productName.trim().length === 0) {

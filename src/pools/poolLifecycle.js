@@ -66,25 +66,61 @@ function isExpired(pool, now = new Date()) {
   return new Date(pool.expiration_time).getTime() <= now.getTime();
 }
 
+const EXPIRE_SWEEP_INTERVAL_MS = 30 * 1000;
+let lastSweepAtMs = 0;
+let inFlightSweep = null;
+
 /**
  * Expiry policy (Decision 7): lazy sweep checked whenever pools are read or
  * ordered on. A scheduled job is intentionally out of scope - the plan allowed
  * either approach and lazy checking needs no extra infrastructure.
  *
+ * Security / Bot Resilience: Normal read traffic is throttled to at most one
+ * UPDATE every 30 seconds (and concurrent calls share the same in-flight
+ * promise) so a bot hitting GET /api/pools/nearby cannot flood MySQL with
+ * write queries. Explicit `now` overrides or `{ force: true }` bypass the
+ * throttle for deterministic tests and order-placement checks.
+ *
  * Viva Note: the UPDATE is guarded by status = 'ACTIVE', so a FULFILLED pool
  * can never be flipped to EXPIRED by a late sweep.
  *
- * @returns {number} number of pools moved to EXPIRED
+ * @returns {number} number of pools moved to EXPIRED (0 when throttled)
  */
-async function expireStalePools(prisma, now = new Date()) {
-  const result = await prisma.buying_pools.updateMany({
-    where: {
-      status: POOL_STATUSES.ACTIVE,
-      expiration_time: { lte: now }
-    },
-    data: { status: POOL_STATUSES.EXPIRED }
+async function expireStalePools(prisma, now, { force = false } = {}) {
+  const hasExplicitNow = now !== undefined && now !== null;
+  const effectiveNow = hasExplicitNow ? now : new Date();
+  const bypassThrottle = force || hasExplicitNow;
+
+  if (!bypassThrottle) {
+    if (inFlightSweep) return inFlightSweep;
+    const currentMs = Date.now();
+    if (currentMs - lastSweepAtMs < EXPIRE_SWEEP_INTERVAL_MS) {
+      return 0;
+    }
+  }
+
+  const runSweep = async () => {
+    const result = await prisma.buying_pools.updateMany({
+      where: {
+        status: POOL_STATUSES.ACTIVE,
+        expiration_time: { lte: effectiveNow }
+      },
+      data: { status: POOL_STATUSES.EXPIRED }
+    });
+    if (!bypassThrottle) {
+      lastSweepAtMs = Date.now();
+    }
+    return result.count || 0;
+  };
+
+  if (bypassThrottle) {
+    return runSweep();
+  }
+
+  inFlightSweep = runSweep().finally(() => {
+    inFlightSweep = null;
   });
-  return result.count || 0;
+  return inFlightSweep;
 }
 
 /** Status implied by the aggregate quantity against the target MOQ. */

@@ -7,6 +7,7 @@
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 const dotenv = require('dotenv');
 const path = require('path');
 const { testConnection } = require('./db/connection');
@@ -126,8 +127,35 @@ app.get(['/privacy', '/terms', '/account-deletion'], (req, res) => {
 });
 
 // ----------------------------------------------------------------------------
+// Global API Rate Limiter:
+// Protects all /api/* endpoints (discovery, orders, catalogue, profiles) from
+// automated scraping and bot floods. Auth routes still enforce stricter
+// per-endpoint credential limits on top of this.
+// ----------------------------------------------------------------------------
+const apiRateLimitOverride = Number(process.env.API_RATE_LIMIT_MAX);
+const apiRateLimitMax = Number.isFinite(apiRateLimitOverride) && apiRateLimitOverride > 0
+  ? apiRateLimitOverride
+  : (IS_PRODUCTION ? 200 : 1000);
+
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: apiRateLimitMax,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  handler: (req, res) => res.status(429).json({
+    success: false,
+    error: {
+      code: 'RATE_LIMITED',
+      message: 'Too many requests. Please slow down and try again shortly.'
+    },
+    timestamp: new Date().toISOString()
+  })
+});
+
+// ----------------------------------------------------------------------------
 // API Routes:
 // ----------------------------------------------------------------------------
+app.use('/api', apiLimiter);
 app.use('/api/users', authRoutes);
 app.use('/api/restaurants', restaurantRoutes);
 app.use('/api/suppliers', supplierRoutes);

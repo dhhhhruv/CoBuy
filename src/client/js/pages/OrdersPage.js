@@ -100,6 +100,13 @@ export async function renderOrdersPage() {
                 const paid = order.paymentStatus === 'PAID';
                 const submitted = order.paymentStatus === 'SUBMITTED';
                 const poolClass = STATUS_CLASS[order.poolStatus] || 'badge-status-active';
+                const createdMs = order.createdAt ? new Date(order.createdAt).getTime() : 0;
+                const expiryMs = order.poolExpirationTime ? new Date(order.poolExpirationTime).getTime() : Infinity;
+                const nowMs = Date.now();
+                const canEditQty = order.poolStatus === 'ACTIVE'
+                  && order.paymentStatus === 'PENDING'
+                  && (nowMs - createdMs <= 15 * 60 * 1000)
+                  && (expiryMs - nowMs >= 30 * 60 * 1000);
                 return `
                   <tr>
                     <td>
@@ -140,6 +147,9 @@ export async function renderOrdersPage() {
                                  </button>`
                               : `<span style="color: var(--text-2); font-size: 0.76rem;">Unlocks at MOQ</span>`}
                         <button class="btn btn-outline btn-sm btn-track" data-order-id="${order.orderId}">Track order</button>
+                        ${canEditQty
+                          ? `<button class="btn btn-outline btn-sm btn-edit-qty" data-order-id="${order.orderId}" data-current-qty="${order.requestedQty}" data-unit="${order.unitOfMeasure}">Edit Qty</button>`
+                          : ''}
                         ${order.deliveryStatus === 'DISPATCHED'
                           ? `<button class="btn btn-primary btn-sm btn-receive" data-order-id="${order.orderId}">Confirm Receipt</button>`
                           : order.deliveryStatus === 'RECEIVED'
@@ -154,18 +164,6 @@ export async function renderOrdersPage() {
           </table>
         </div>
       `}
-
-      <div class="card" style="margin-top: 2rem; background: var(--bg);">
-        <h4 style="font-size: 0.95rem; font-weight: 700; margin-bottom: 0.4rem;">How payment works</h4>
-        <p style="font-size: 0.825rem; color: var(--text-2); line-height: 1.6;">
-          Payment unlocks only after the pool reaches its MOQ, so an expired or cancelled pool never charges anyone.
-          You pay the supplier's UPI ID from your own UPI app, then submit the UTR here. The order moves
-          <code>PENDING → SUBMITTED → PAID</code> after the supplier verifies the credit, and
-          <strong>the supplier cannot dispatch an order that is not PAID</strong>.
-          There is no card/UPI gateway and no automatic refund: a failed transfer must be reversed between the two
-          businesses, and the supplier can reopen the order as unpaid.
-        </p>
-      </div>
 
       <!-- Track order modal -->
       <div id="modal-track" class="modal-overlay" style="display: none;">
@@ -262,6 +260,34 @@ export function bindOrdersEvents(router) {
         `${order.productName} · ${qty(order.requestedQty)} ${order.unitOfMeasure} · ₹${money(order.pledgedAmount)}`;
       document.getElementById('track-body').innerHTML = renderOrderTracking(order);
       trackModal.style.display = 'flex';
+    });
+  });
+
+  document.querySelectorAll('.btn-edit-qty').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const orderId = button.getAttribute('data-order-id');
+      const currentQty = button.getAttribute('data-current-qty') || '';
+      const unit = button.getAttribute('data-unit') || 'units';
+      const input = window.prompt(`Enter new pledged quantity (${unit}):`, currentQty);
+      if (input === null) return;
+
+      const parsed = Number(input.trim());
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        showToast('Please enter a valid positive quantity.', 'error');
+        return;
+      }
+
+      button.disabled = true;
+      button.textContent = 'Updating...';
+      try {
+        await api.updateOrderQuantity(orderId, parsed);
+        showToast('Order quantity updated.', 'success');
+        await router.handleRoute();
+      } catch (error) {
+        showError(error);
+        button.disabled = false;
+        button.textContent = 'Edit Qty';
+      }
     });
   });
 
