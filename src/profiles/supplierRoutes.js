@@ -8,17 +8,19 @@ const express = require('express');
 const router = express.Router();
 const supplierController = require('./supplierController');
 const { authenticate, requireRole } = require('../auth/authMiddleware');
+const { validatePathIds } = require('../middleware/security');
 
 // Protected: Only authenticated suppliers can create or manage their company profile
 router.post('/', authenticate, requireRole(['supplier']), supplierController.createSupplier);
 router.get('/me', authenticate, requireRole(['supplier']), supplierController.getMySupplier);
 
 // Owner-only profile maintenance. The controller re-checks ownership.
-router.patch('/:id', authenticate, requireRole(['supplier']), supplierController.updateSupplier);
-router.delete('/:id', authenticate, requireRole(['supplier']), supplierController.deleteSupplier);
+router.patch('/:id', authenticate, requireRole(['supplier']), validatePathIds('id'), supplierController.updateSupplier);
+router.delete('/:id', authenticate, requireRole(['supplier']), validatePathIds('id'), supplierController.deleteSupplier);
 
-// Public/Authenticated: View a specific supplier company by ID
-router.get('/:id', supplierController.getSupplierById);
+// Signed-in only: the company contact email is not public. The controller hides
+// it from everyone except the owning supplier.
+router.get('/:id', authenticate, validatePathIds('id'), supplierController.getSupplierById);
 
 module.exports = router;
 

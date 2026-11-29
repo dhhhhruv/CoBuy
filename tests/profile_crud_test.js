@@ -93,7 +93,9 @@ async function run() {
     assert(renamed.body.data.businessName === `Renamed Kitchen ${ts}`, 'businessName is updated');
     assert(renamed.body.data.walletBalance === '7500.00', 'walletBalance is updated');
 
-    const afterRename = await request(baseUrl, 'GET', `/api/restaurants/${restaurantA.restaurantId}`);
+    // Reading a kitchen profile now needs a session; only the owner sees the
+    // wallet balance and owner id.
+    const afterRename = await request(baseUrl, 'GET', `/api/restaurants/${restaurantA.restaurantId}`, null, kitchenA.token);
     assert(afterRename.body.data.businessName === `Renamed Kitchen ${ts}`, 'GET reflects the updated name');
     assert(afterRename.body.data.location.latitude === INDIRANAGAR.lat, 'Location is unchanged when coordinates are omitted');
 
@@ -103,7 +105,7 @@ async function run() {
     }, kitchenA.token);
     assert(moved.status === 200, 'Owner can move a restaurant (HTTP 200)');
 
-    const afterMove = await request(baseUrl, 'GET', `/api/restaurants/${restaurantA.restaurantId}`);
+    const afterMove = await request(baseUrl, 'GET', `/api/restaurants/${restaurantA.restaurantId}`, null, kitchenA.token);
     assert(
       Math.abs(afterMove.body.data.location.latitude - KORAMANGALA.lat) < 0.000001,
       'New coordinates are stored via ST_GeomFromText'
@@ -129,8 +131,12 @@ async function run() {
     const deleteB = await request(baseUrl, 'DELETE', `/api/restaurants/${restaurantB.restaurantId}`, null, kitchenB.token);
     assert(deleteB.status === 200, 'Owner can delete an unused restaurant profile');
 
-    const gone = await request(baseUrl, 'GET', `/api/restaurants/${restaurantB.restaurantId}`);
+    // Reading a profile requires a session now; signed in it is a 404.
+    const gone = await request(baseUrl, 'GET', `/api/restaurants/${restaurantB.restaurantId}`, null, kitchenB.token);
     assert(gone.status === 404, 'Deleted restaurant is no longer readable');
+
+    const goneAnonymous = await request(baseUrl, 'GET', `/api/restaurants/${restaurantB.restaurantId}`);
+    assert(goneAnonymous.status === 401, 'Anonymous profile read is refused (HTTP 401)');
 
     // ------------------------------------------------------------------
     console.log('--- 4. Supplier update ---');

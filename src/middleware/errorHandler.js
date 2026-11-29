@@ -41,6 +41,28 @@ function notFoundHandler(req, res, next) {
 function errorHandler(err, req, res, next) {
   const timestamp = new Date().toISOString();
 
+  if (res.headersSent) {
+    return next(err);
+  }
+
+  // 0. Body-parser failures: oversized or unparsable bodies are the client's
+  // problem, and their messages can contain parser internals.
+  if (err.type === 'entity.too.large' || err.status === 413) {
+    return res.status(413).json({
+      success: false,
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large (limit 100 kb).' },
+      timestamp
+    });
+  }
+
+  if (err.type === 'charset.unsupported' || err.type === 'encoding.unsupported') {
+    return res.status(415).json({
+      success: false,
+      error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'Unsupported request encoding.' },
+      timestamp
+    });
+  }
+
   // 1. Handled AppError instances
   if (err instanceof AppError) {
     return res.status(err.statusCode).json({
@@ -69,13 +91,32 @@ function errorHandler(err, req, res, next) {
   }
 
   if (err.code === 'P2025') {
-    // Record not found
+    // Record not found. err.meta.cause can quote the raw SQL predicate, so the
+    // response says only that the resource is gone.
     return res.status(404).json({
       success: false,
       error: {
         code: 'RESOURCE_NOT_FOUND',
-        message: err.meta?.cause || 'The requested resource was not found.'
+        message: 'The requested resource was not found.'
       },
+      timestamp
+    });
+  }
+
+  // Invalid query shapes (wrong field, wrong type) are client errors, not 500s.
+  if (err.name === 'PrismaClientValidationError') {
+    return res.status(400).json({
+      success: false,
+      error: { code: 'INVALID_INPUT', message: 'The request does not match the expected shape.' },
+      timestamp
+    });
+  }
+
+  if (err.name === 'PrismaClientInitializationError' || err.name === 'PrismaClientRustPanicError') {
+    console.error('[Database Error]:', err.message);
+    return res.status(503).json({
+      success: false,
+      error: { code: 'DATABASE_UNAVAILABLE', message: 'The service is temporarily unavailable.' },
       timestamp
     });
   }
@@ -104,7 +145,8 @@ function errorHandler(err, req, res, next) {
     });
   }
 
-  // 4. Fallback unhandled server error
+  // 4. Fallback unhandled server error. The stack and the driver message are
+  // logged server-side only; the caller gets a fixed message.
   console.error('[Unhandled Server Error]:', err);
   return res.status(500).json({
     success: false,

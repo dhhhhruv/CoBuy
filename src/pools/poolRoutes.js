@@ -8,6 +8,7 @@ const express = require('express');
 const poolController = require('./poolController');
 const discoveryController = require('./discoveryController');
 const { authenticate, requireRole, optionalAuthenticate } = require('../auth/authMiddleware');
+const { validatePathIds } = require('../middleware/security');
 
 const router = express.Router();
 
@@ -43,7 +44,7 @@ router.post('/', authenticate, requireRole(['supplier']), poolController.createP
  * POST /api/pools/:id/cancel
  * Supplier-only withdrawal of an ACTIVE pool.
  */
-router.post('/:id/cancel', authenticate, requireRole(['supplier']), poolController.cancelPool);
+router.post('/:id/cancel', authenticate, requireRole(['supplier']), validatePathIds('id'), poolController.cancelPool);
 
 /**
  * GET /api/pools
@@ -56,6 +57,6 @@ router.get('/', optionalAuthenticate, poolController.listPools);
  * GET /api/pools/:id
  * Kept last so it cannot shadow /discover or /nearby.
  */
-router.get('/:id', optionalAuthenticate, poolController.getPoolById);
+router.get('/:id', optionalAuthenticate, validatePathIds('id'), poolController.getPoolById);
 
 module.exports = router;

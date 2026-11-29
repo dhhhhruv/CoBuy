@@ -198,8 +198,9 @@ async function getSupplierById(req, res) {
 
   try {
     const rows = await prisma.$queryRaw`
-      SELECT 
+      SELECT
         supplier_id AS supplierId,
+        user_id AS userId,
         company_name AS companyName,
         contact_email AS contactEmail,
         ST_X(warehouse_coord) AS longitude,
@@ -221,12 +222,17 @@ async function getSupplierById(req, res) {
     }
 
     const s = rows[0];
+    const isOwner = s.userId === req.user.userId;
+
     return res.status(200).json({
       success: true,
       data: {
         supplierId: s.supplierId,
         companyName: s.companyName,
-        contactEmail: s.contactEmail,
+        // The company's contact mailbox is personal data; only the owning
+        // supplier reads it back from this endpoint. Buyers get it through the
+        // pool they are actually part of.
+        ...(isOwner ? { contactEmail: s.contactEmail } : {}),
         warehouseLocation: {
           latitude: Number(s.latitude),
           longitude: Number(s.longitude)

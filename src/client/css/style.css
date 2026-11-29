@@ -164,6 +164,162 @@ body {
   flex-shrink: 0;
 }
 
+/* Account dropdown — identity on top, account + sign out below it */
+.nav-account {
+  position: relative;
+}
+
+.nav-account-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-8);
+  min-height: 36px;
+  padding: 0 var(--gap-8) 0 var(--gap-4);
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-btn);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-14);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nav-account-trigger:hover,
+.nav-account-trigger[aria-expanded="true"] {
+  background-color: var(--track);
+  border-color: var(--border);
+}
+
+.nav-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-12);
+  font-weight: 500;
+}
+
+.nav-account-name {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-caret {
+  font-size: var(--text-12);
+  color: var(--text-2);
+  line-height: 1;
+}
+
+.account-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 240px;
+  max-width: calc(100vw - var(--gap-28) * 2);
+  padding: var(--gap-8);
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 50;
+}
+
+.account-menu[hidden] {
+  display: none;
+}
+
+.account-menu-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--gap-8) var(--gap-12) var(--gap-12);
+}
+
+.account-menu-name {
+  font-size: var(--text-14);
+  font-weight: 500;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.account-menu-email {
+  font-size: var(--text-12);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.account-menu-identity .badge {
+  align-self: flex-start;
+  margin-top: var(--gap-4);
+}
+
+.account-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 10px var(--gap-12);
+  background-color: transparent;
+  border: none;
+  border-radius: var(--radius-btn);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-14);
+  font-weight: 500;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.account-menu-item:hover {
+  background-color: var(--track);
+}
+
+.account-menu-item--danger {
+  color: var(--danger);
+}
+
+.account-menu-sep {
+  height: 1px;
+  margin: var(--gap-4) 0;
+  background-color: var(--border);
+}
+
+/* Account details page */
+.account-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.account-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--gap-16);
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  font-size: var(--text-14);
+}
+
+.account-row-label {
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
+.account-row-value {
+  color: var(--text);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
 /* --------------------------------------------------------------------------
    6. BUTTONS
    -------------------------------------------------------------------------- */
@@ -490,9 +646,12 @@ textarea.form-control {
     margin-left: auto;
     gap: 6px;
   }
-  /* The signed-in name is repeated on the profile screen; drop it here. */
-  .navbar .nav-actions .text-muted {
+  /* The name lives inside the dropdown, so the trigger shrinks to avatar + caret. */
+  .navbar .nav-account-name {
     display: none;
+  }
+  .nav-account-trigger {
+    padding: 0 var(--gap-4);
   }
   .navbar .nav-links {
     order: 3;
@@ -552,11 +711,12 @@ textarea.form-control {
   }
 }
 
-/* Very narrow phones: the role chip yields so nothing overflows. */
+/* Very narrow phones: the menu keeps clear of the screen edge. */
 @media (max-width: 380px) {
-  .navbar .badge-role-kitchen,
-  .navbar .badge-role-supplier {
-    display: none;
+  .account-menu {
+    min-width: 0;
+    width: calc(100vw - var(--gap-16) * 2);
+    right: 0;
   }
 }
 

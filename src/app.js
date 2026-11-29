@@ -6,6 +6,7 @@
 
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
 const dotenv = require('dotenv');
 const path = require('path');
 const { testConnection } = require('./db/connection');
@@ -18,6 +19,7 @@ const catalogueRoutes = require('./catalogue/catalogueRoutes');
 const poolRoutes = require('./pools/poolRoutes');
 const orderRoutes = require('./orders/orderRoutes');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
+const { rejectUnsafePayloads } = require('./middleware/security');
 
 // Load environment configuration
 dotenv.config();
@@ -25,6 +27,10 @@ dotenv.config();
 const app = express();
 // 5055 matches .env.example and avoids macOS AirPlay, which occupies 5000.
 const PORT = process.env.PORT || 5055;
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+
+// Express advertises itself in every response by default; no reason to.
+app.disable('x-powered-by');
 
 // Behind a reverse proxy or load balancer, set TRUST_PROXY=1 so req.ip - and the
 // auth rate limiters keyed on it - see the real client instead of the proxy.
@@ -41,11 +47,23 @@ if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PRO
 // ----------------------------------------------------------------------------
 const normalizeOrigin = (origin) => String(origin).trim().replace(/\/+$/, '').toLowerCase();
 
+// CLIENT_URL is the canonical deployment origin; APP_BASE_URL is the app's own
+// public origin (they are the same when the SPA is served by this server). Both
+// accept a comma-separated list so preview and production can share a host.
+const configuredOrigins = [
+  process.env.CLIENT_URL,
+  process.env.APP_BASE_URL,
+  process.env.CORS_ORIGINS
+]
+  .flatMap((value) => String(value || '').split(','))
+  .map((value) => value.trim())
+  .filter(Boolean);
+
 const allowedOrigins = new Set(
   [
     `http://localhost:${PORT}`,
     `http://127.0.0.1:${PORT}`,
-    ...(process.env.CORS_ORIGINS || '').split(',')
+    ...configuredOrigins
   ]
     .map(normalizeOrigin)
     .filter(Boolean)
@@ -55,9 +73,48 @@ app.use(cors({
   origin(origin, callback) {
     // No Origin header: same-origin navigation, curl, server-to-server.
     return callback(null, !origin || allowedOrigins.has(normalizeOrigin(origin)));
-  }
+  },
+  methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  maxAge: 600
 }));
-app.use(express.json());
+
+// Secure response headers. The CSP lists exactly the third parties the UI uses
+// (Leaflet from unpkg, OpenStreetMap tiles, Photon geocoding); everything else
+// is same-origin. Inline scripts were moved to js/theme-init.js so script-src
+// does not need 'unsafe-inline'. HSTS/upgrade-insecure-requests stay off over
+// plain HTTP in development, where they would break the local preview.
+app.use(helmet({
+  contentSecurityPolicy: {
+    useDefaults: false,
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", 'https://unpkg.com'],
+      // theme.css imports the two UI fonts from Google Fonts.
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://unpkg.com', 'https://fonts.googleapis.com'],
+      imgSrc: ["'self'", 'data:', 'https://*.tile.openstreetmap.fr', 'https://unpkg.com'],
+      connectSrc: ["'self'", 'https://photon.komoot.io'],
+      fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
+      frameAncestors: ["'none'"],
+      ...(IS_PRODUCTION ? { upgradeInsecureRequests: [] } : {})
+    }
+  },
+  // The SPA loads no cross-origin embeds that need COEP, and enabling it would
+  // block the map tiles.
+  crossOriginEmbedderPolicy: false,
+  referrerPolicy: { policy: 'no-referrer' }
+}));
+
+// 100 kb is far above any real payload (the largest is a pool creation) and
+// below anything that could be used to exhaust memory.
+app.use(express.json({ limit: '100kb' }));
+
+// Rejects operator-shaped payloads ({"$ne":null}), nested objects and array
+// parameter pollution before any controller or query sees them.
+app.use(rejectUnsafePayloads);
 app.use(express.static(path.join(__dirname, 'client')));
 
 // The legal and deletion pages are hash routes in the SPA, but Google's OAuth

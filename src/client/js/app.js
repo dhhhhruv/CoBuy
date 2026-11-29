@@ -30,6 +30,7 @@ import { renderCataloguePage, bindCatalogueEvents } from './pages/CataloguePage.
 import { renderCreatePoolPage, bindCreatePoolEvents } from './pages/CreatePoolPage.js';
 import { renderPrivacyPage, renderTermsPage } from './pages/LegalPage.js';
 import { renderAccountDeletionPage, bindAccountDeletionEvents } from './pages/AccountDeletionPage.js';
+import { renderAccountPage, bindAccountPageEvents } from './pages/AccountPage.js';
 
 const router = new Router();
 
@@ -88,6 +89,13 @@ router.register('/terms', { render: renderTermsPage });
 router.register('/account-deletion', {
   render: renderAccountDeletionPage,
   afterRender: () => bindAccountDeletionEvents()
+});
+
+// Account details are shared by both roles, so there is no role guard here.
+router.register('/account', {
+  auth: true,
+  render: renderAccountPage,
+  afterRender: () => bindAccountPageEvents()
 });
 
 router.register('/dashboard', {

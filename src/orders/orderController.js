@@ -10,6 +10,7 @@ const prisma = require('../db/prisma');
 const { AppError } = require('../middleware/errorHandler');
 const lifecycle = require('../pools/poolLifecycle');
 const { PLEDGE_RADIUS_METERS } = require('../utils/geoUtils');
+const { readIdentifier } = require('../middleware/security');
 
 // Delivery lifecycle: the supplier dispatches a fulfilled order and the kitchen
 // confirms receipt. It is deliberately separate from payment_status.
@@ -32,6 +33,16 @@ const PAYMENT_STATUS_VALUES = Object.freeze(Object.values(PAYMENT_STATUSES));
 
 // UPI UTR / bank reference: 6-40 letters, digits or dashes.
 const PAYMENT_REFERENCE_PATTERN = /^[A-Z0-9-]{6,40}$/;
+
+// Upper bound for one pledge. Quantities are DECIMAL(10,2), so without a ceiling
+// a single request could book five figures' worth of goods or overflow the
+// column. Overfill itself is an accepted policy (Decision 6); this only stops
+// absurd values that no wholesale order would ever contain.
+const MAX_SINGLE_PLEDGE_QTY = Number(process.env.MAX_PLEDGE_QTY || 100000);
+
+// A pool may overfill, but not without bound: beyond this multiple of its MOQ the
+// pledge is refused as a capacity breach rather than silently inflating the pool.
+const MAX_OVERFILL_MULTIPLIER = Number(process.env.POOL_MAX_OVERFILL_MULTIPLIER || 3);
 
 /**
  * Builds the UPI intent for an unpaid order. The supplier's VPA is the payee;
@@ -94,19 +105,42 @@ function orderPayload(order) {
  */
 async function placeOrder(req, res, next) {
   try {
-    const { poolId, restaurantId, requestedQty } = req.body;
+    const body = req.body || {};
+    const { requestedQty } = body;
+
+    // Ids arrive in the body here, so they are re-validated as identifiers: an
+    // object such as {"$ne": null} must never reach a Prisma filter, and an
+    // unparseable id is a 400 rather than a 500.
+    const poolId = readIdentifier(body.poolId, 'poolId');
+    const restaurantId = body.restaurantId === undefined || body.restaurantId === null || body.restaurantId === ''
+      ? undefined
+      : readIdentifier(body.restaurantId, 'restaurantId');
 
     // Expiry policy (Decision 7): lazily close stale pools before ordering.
     await lifecycle.expireStalePools(prisma);
 
     // 1. Validation
-    if (!poolId || requestedQty === undefined || requestedQty === null || requestedQty === '') {
+    if (requestedQty === undefined || requestedQty === null || requestedQty === '') {
       throw new AppError('poolId and requestedQty are required', 400, 'INVALID_INPUT');
     }
 
-    const rawQty = Number(requestedQty);
+    // Number(true) is 1 and Number([5]) is 5; only an actual number or a numeric
+    // string is a quantity.
+    if (typeof requestedQty !== 'number' && typeof requestedQty !== 'string') {
+      throw new AppError('requestedQty must be a number', 400, 'INVALID_QUANTITY');
+    }
+
+    const rawQty = typeof requestedQty === 'string' ? Number(requestedQty.trim()) : requestedQty;
     if (!Number.isFinite(rawQty) || rawQty <= 0) {
       throw new AppError('requestedQty must be a positive number', 400, 'INVALID_QUANTITY');
+    }
+
+    if (rawQty > MAX_SINGLE_PLEDGE_QTY) {
+      throw new AppError(
+        `A single pledge cannot exceed ${MAX_SINGLE_PLEDGE_QTY} units.`,
+        400,
+        'QUANTITY_TOO_LARGE'
+      );
     }
 
     // DECIMAL(10,2) is the storage contract. Rejecting sub-cent precision keeps
@@ -237,6 +271,18 @@ async function placeOrder(req, res, next) {
       const currentQty = Number(locked.current_qty);
       const targetMoq = Number(locked.target_moq);
       const newQty = Number((currentQty + qty).toFixed(2));
+
+      // Capacity ceiling, checked against the locked row so concurrent pledges
+      // cannot collectively cross it.
+      if (newQty > targetMoq * MAX_OVERFILL_MULTIPLIER) {
+        throw new AppError(
+          `This pledge would take the pool to ${newQty} against an MOQ of ${targetMoq}; ` +
+          `the maximum this pool can hold is ${(targetMoq * MAX_OVERFILL_MULTIPLIER).toFixed(2)}.`,
+          409,
+          'POOL_CAPACITY_EXCEEDED'
+        );
+      }
+
       const newStatus = lifecycle.statusForQuantity(newQty, targetMoq);
 
       // ACTIVE -> FULFILLED is the only transition ordering may cause.
@@ -667,7 +713,16 @@ async function updatePaymentStatus(req, res, next) {
     }
 
     if (normalizedStatus === PAYMENT_STATUSES.PAID) {
-      // A supplier can settle directly (cash/bank transfer) or verify a UTR.
+      // The supplier is the party who sees the money arrive: they settle in cash
+      // or verify the UTR. A kitchen marking its own pledge PAID would unlock
+      // dispatch without any transfer, so this transition is supplier-only.
+      if (!isSupplier) {
+        throw new AppError(
+          'Only the pool supplier can confirm that a payment arrived. Submit the UPI reference instead.',
+          403,
+          'FORBIDDEN'
+        );
+      }
       data.paid_at = order.paid_at || new Date();
     }
 

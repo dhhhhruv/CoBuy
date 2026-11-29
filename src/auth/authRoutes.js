@@ -102,8 +102,16 @@ router.post(
 // has the right to delete (Play Store requirement). Proven with email + password.
 router.post('/account-deletion', accountDeletionLimiter, authController.deleteAccount);
 
+// Sign-in initiation mints a signed state, so it is capped like the other
+// credential endpoints instead of being free to hammer.
+const oauthAuthorizeLimiter = limiter({
+  windowMs: 15 * 60 * 1000,
+  max: credentialLimit(30, 300),
+  message: 'Too many sign-in attempts. Try again in 15 minutes.'
+});
+
 // 2. OAuth2 / OpenID Connect (OIDC) Routes
-router.get('/oauth/authorize', authController.oauthAuthorize);
+router.get('/oauth/authorize', oauthAuthorizeLimiter, authController.oauthAuthorize);
 router.get('/oauth/callback', authController.oauthCallback);
 router.post('/oauth/token', oauthTokenLimiter, authController.oauthToken);
 // Browser sign-in redirects land in the SPA with a one-time code, never tokens.

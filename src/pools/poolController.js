@@ -16,6 +16,7 @@ const { AppError } = require('../middleware/errorHandler');
 const { PLEDGE_RADIUS_METERS, validateCoordinates, formatPointWKT } = require('../utils/geoUtils');
 const lifecycle = require('./poolLifecycle');
 const discoveryController = require('./discoveryController');
+const { readString, readIdentifier } = require('../middleware/security');
 
 const DEFAULT_DURATION_DAYS = 7;
 const MAX_DURATION_DAYS = 90;
@@ -205,11 +206,21 @@ async function listPools(req, res, next) {
     // Expiry policy: sweep stale ACTIVE pools before reading them.
     await lifecycle.expireStalePools(prisma);
 
-    const { status, supplierId, catalogueId } = req.query;
+    // Filters are typed and bounded here rather than handed to Prisma as-is;
+    // parameter pollution turns query values into arrays, which would otherwise
+    // reach the ORM as an unexpected shape.
+    const statusParam = readString(req.query.status, 'status', { required: false, maxLength: 20 });
+    const supplierIdParam = req.query.supplierId === undefined
+      ? undefined
+      : readIdentifier(req.query.supplierId, 'supplierId');
+    const catalogueIdParam = req.query.catalogueId === undefined
+      ? undefined
+      : readIdentifier(req.query.catalogueId, 'catalogueId');
+
     const where = {};
 
-    if (status) {
-      const normalized = String(status).toUpperCase();
+    if (statusParam) {
+      const normalized = statusParam.toUpperCase();
       if (!lifecycle.POOL_STATUS_VALUES.includes(normalized)) {
         throw new AppError(
           `status must be one of: ${lifecycle.POOL_STATUS_VALUES.join(', ')}`,
@@ -219,9 +230,9 @@ async function listPools(req, res, next) {
       }
       where.status = normalized;
     }
-    if (catalogueId) where.catalogue_id = catalogueId;
-    if (supplierId) {
-      where.supplier_catalogue = { supplier_id: supplierId };
+    if (catalogueIdParam) where.catalogue_id = catalogueIdParam;
+    if (supplierIdParam) {
+      where.supplier_catalogue = { supplier_id: supplierIdParam };
     }
 
     const pools = await prisma.buying_pools.findMany({
@@ -345,7 +356,9 @@ async function getPoolById(req, res, next) {
       success: true,
       data: {
         ...formatPoolRow({ ...pool, distance_meters: distanceMeters }),
-        supplierContactEmail: pool.supplier_catalogue.suppliers.contact_email,
+        // Business contact, but still not something anonymous crawlers should
+        // harvest; signed-in users get it for the pool they are looking at.
+        supplierContactEmail: req.user ? pool.supplier_catalogue.suppliers.contact_email : null,
         participantCount: pool.micro_orders.length,
         orders
       },

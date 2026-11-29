@@ -3,23 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Privacy default. The server sends the same policy as a header; the meta
+       tag keeps the client self-sufficient if it is ever served elsewhere. -->
+  <meta name="referrer" content="no-referrer">
   <title>CoBuy — B2B Group-Buying Platform for Cloud Kitchens</title>
   <link rel="stylesheet" href="css/theme.css">
   <link rel="stylesheet" href="css/style.css">
-  <script>
-    (function () {
-      try {
-        const saved = localStorage.getItem('cobuy-theme');
-        if (saved) {
-          document.documentElement.dataset.theme = saved;
-        } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-          document.documentElement.dataset.theme = 'dark';
-        } else {
-          document.documentElement.dataset.theme = 'light';
-        }
-      } catch (e) {}
-    })();
-  </script>
+  <!-- External so the Content-Security-Policy can forbid inline scripts. -->
+  <script src="js/theme-init.js"></script>
 </head>
 <body>
   <div id="app"></div>
