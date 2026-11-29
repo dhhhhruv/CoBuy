@@ -703,6 +703,9 @@ Codes: `INVALID_QUANTITY`, `POOL_EXPIRED`, `CLUSTER_PROXIMITY_EXCEEDED`.
 #### Error: `400 Bad Request` (bad reference)
 Code: `INVALID_PAYMENT_REFERENCE` (missing or malformed UTR on `SUBMITTED`).
 
+#### Error: `409 Conflict` (reference already used)
+Code: `PAYMENT_REFERENCE_IN_USE` — the same UTR is already recorded against another order. One bank transfer settles exactly one order, so a reference cannot be reused. Enforced by `uq_orders_payment_reference`, with a read check first so the message is readable.
+
 #### Error: `409 Conflict` (Pool not fulfilled)
 ```json
 {
