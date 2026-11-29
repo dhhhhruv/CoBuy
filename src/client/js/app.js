@@ -29,13 +29,14 @@ import { renderSupplierProfilePage, bindSupplierProfileEvents } from './pages/Su
 import { renderCataloguePage, bindCatalogueEvents } from './pages/CataloguePage.js';
 import { renderCreatePoolPage, bindCreatePoolEvents } from './pages/CreatePoolPage.js';
 import { renderPrivacyPage, renderTermsPage } from './pages/LegalPage.js';
+import { renderAccountDeletionPage, bindAccountDeletionEvents } from './pages/AccountDeletionPage.js';
 
 const router = new Router();
 
 // /privacy and /terms are also served as real paths so they can be linked from
 // outside the app (Google's OAuth consent screen, the Play Store listing). Map
 // them onto the hash routes the SPA understands.
-if (['/privacy', '/terms'].includes(window.location.pathname) && !window.location.hash) {
+if (['/privacy', '/terms', '/account-deletion'].includes(window.location.pathname) && !window.location.hash) {
   window.location.hash = window.location.pathname;
 }
 
@@ -81,6 +82,13 @@ router.register('/auth/callback', {
 // Public legal pages: these must be readable without signing in.
 router.register('/privacy', { render: renderPrivacyPage });
 router.register('/terms', { render: renderTermsPage });
+
+// Public deletion page: Play Store requires a reachable URL that works for
+// someone without the app installed and without a session.
+router.register('/account-deletion', {
+  render: renderAccountDeletionPage,
+  afterRender: () => bindAccountDeletionEvents()
+});
 
 router.register('/dashboard', {
   auth: true,

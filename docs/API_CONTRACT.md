@@ -341,6 +341,40 @@ The same response is returned whether or not the address belongs to an account, 
 
 ---
 
+### `POST /api/users/account-deletion`
+- **Owner:** Dhruv (Database & Auth)
+- **Auth:** None (Public)
+- **Description:** Deletes the account behind an email + password pair. Public on purpose: Google Play requires a deletion route that works when the app is uninstalled and no session exists, so this endpoint never accepts or needs a bearer token.
+
+It erases login credentials (the row is tombstoned with a random password hash), every refresh token, unused password-reset tokens, role assignments, and the identifying fields of the business profiles (kitchen business name and address text, supplier company name, contact email and UPI id). Pledge, order, delivery and payment rows are retained in de-identified form because the other side of each pool relies on them.
+
+Deletion is refused while the account still has something in flight.
+
+#### Request Body:
+```json
+{ "email": "owner@cloudkitchen.com", "password": "currentpassword" }
+```
+
+#### Response: `200 OK`
+```json
+{
+  "success": true,
+  "data": {
+    "deleted": true,
+    "message": "Your account and personal details have been deleted. Order records that both sides relied on are kept without your identity."
+  }
+}
+```
+
+#### Errors
+- `400 VALIDATION_ERROR` for a malformed email or a missing password.
+- `401 INVALID_CREDENTIALS` when the email is unknown or the password is wrong. The same message is used for both so the endpoint cannot confirm which emails are registered.
+- `409 ACCOUNT_HAS_ACTIVE_POOLS` when the supplier still has an `ACTIVE` pool. Close or cancel it first.
+- `409 ACCOUNT_HAS_OPEN_ORDERS` when a kitchen still has orders in `PENDING` or `SUBMITTED`. Settle or cancel them first.
+- `429 RATE_LIMITED` after 5 attempts per 15 minutes per client (50 in development).
+
+---
+
 ### `GET /api/users/oauth/authorize`
 - **Owner:** Dhruv (Database & Auth)
 - **Auth:** None (Public)

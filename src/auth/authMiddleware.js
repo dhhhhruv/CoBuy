@@ -52,10 +52,18 @@ function authenticate(req, res, next) {
 }
 
 /**
+ * Returns true if the authenticated user holds the platform admin role.
+ */
+function isAdmin(user) {
+  return Boolean(user && Array.isArray(user.roles) && user.roles.includes('admin'));
+}
+
+/**
  * Role-Based Access Control (RBAC) Guard:
  * Viva Note on Authentication vs Authorization:
  * - Authentication verifies WHO you are (via JWT verification in authenticate()).
  * - Authorization verifies WHAT you are permitted to do (via requireRole()).
+ * - Platform admins bypass role restrictions so they can inspect and manage all resources.
  *
  * @param {string[]} allowedRoles - List of roles permitted to access this endpoint
  */
@@ -70,6 +78,10 @@ function requireRole(allowedRoles) {
         },
         timestamp: new Date().toISOString()
       });
+    }
+
+    if (isAdmin(req.user)) {
+      return next();
     }
 
     const hasPermission = req.user.roles.some(role => allowedRoles.includes(role));
@@ -118,6 +130,7 @@ function optionalAuthenticate(req, res, next) {
 module.exports = {
   authenticate,
   requireRole,
-  optionalAuthenticate
+  optionalAuthenticate,
+  isAdmin
 };
 

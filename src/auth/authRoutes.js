@@ -72,6 +72,13 @@ const passwordResetConfirmLimiter = limiter({
   max: credentialLimit(10, 100),
   message: 'Too many password reset attempts. Try again in 15 minutes.'
 });
+// Account deletion guesses at a password without a session, so it is capped
+// exactly like sign-in.
+const accountDeletionLimiter = limiter({
+  windowMs: 15 * 60 * 1000,
+  max: credentialLimit(5, 50),
+  message: 'Too many account deletion attempts. Try again in 15 minutes.'
+});
 
 // 1. Standard Authentication Routes
 router.post('/register', registerLimiter, authController.register);
@@ -90,6 +97,10 @@ router.post(
   passwordResetConfirmLimiter,
   authController.resetPassword
 );
+
+// 1c. Account deletion - public, because a locked-out or uninstalled user still
+// has the right to delete (Play Store requirement). Proven with email + password.
+router.post('/account-deletion', accountDeletionLimiter, authController.deleteAccount);
 
 // 2. OAuth2 / OpenID Connect (OIDC) Routes
 router.get('/oauth/authorize', authController.oauthAuthorize);

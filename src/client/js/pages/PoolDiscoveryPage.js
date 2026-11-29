@@ -10,8 +10,11 @@ import { renderPoolCard } from '../components/PoolCard.js';
 import { showError } from '../components/Toast.js';
 import { escapeHtml } from '../utils/html.js';
 
-const RADIUS_OPTIONS = [2000, 5000, 10000];
-let radius = 5000;
+// The default equals the pledge radius (5.2 km), so a pool a kitchen is allowed
+// to join can never be hidden by a narrower browsing radius.
+const RADIUS_OPTIONS = [2000, 5200, 10000];
+const km = (meters) => `${meters % 1000 === 0 ? meters / 1000 : (meters / 1000).toFixed(1)} km`;
+let radius = 5200;
 let initialPools = [];
 
 function emptyState(message, hint) {
@@ -53,7 +56,7 @@ export async function renderPoolDiscoveryPage() {
           <select id="filter-radius" class="form-control" style="width: 150px;">
             ${RADIUS_OPTIONS.map((option) => `
               <option value="${option}" ${option === radius ? 'selected' : ''}>
-                Within ${option / 1000} km
+                Within ${km(option)}
               </option>
             `).join('')}
           </select>
@@ -62,7 +65,10 @@ export async function renderPoolDiscoveryPage() {
 
       <div id="pools-grid" class="grid-2">
         ${pools.length === 0
-          ? emptyState('No buying pools in range', 'Ask a supplier to launch a pool near your kitchen, or widen the radius.')
+          ? emptyState(
+              'No buying pools in range',
+              `Pools are matched against your kitchen's saved location (${store.location.address}). Widen the radius, update that location in your kitchen profile, or ask the supplier to centre the pool closer.`
+            )
           : pools.map(renderPoolCard).join('')}
       </div>
 

@@ -13,7 +13,7 @@ const crypto = require('crypto');
 const { Prisma } = require('@prisma/client');
 const prisma = require('../db/prisma');
 const { AppError } = require('../middleware/errorHandler');
-const { validateCoordinates, formatPointWKT } = require('../utils/geoUtils');
+const { PLEDGE_RADIUS_METERS, validateCoordinates, formatPointWKT } = require('../utils/geoUtils');
 const lifecycle = require('./poolLifecycle');
 const discoveryController = require('./discoveryController');
 
@@ -49,7 +49,7 @@ function formatPoolRow(row) {
       ? Number(row.distance_meters)
       : null,
     isEligible: row.distance_meters !== undefined && row.distance_meters !== null
-      ? Number(row.distance_meters) <= 5000
+      ? Number(row.distance_meters) <= PLEDGE_RADIUS_METERS
       : true
   };
 }

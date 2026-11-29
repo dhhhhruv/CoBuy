@@ -927,6 +927,166 @@ async function getMe(req, res) {
   });
 }
 
+/**
+ * POST /api/users/account-deletion
+ * Public, no session required.
+ *
+ * Why public: Google Play (and the privacy policy) promise that someone can ask
+ * for deletion after they have been locked out or have uninstalled the app. A
+ * session-only endpoint would fail exactly the people who need it. The email and
+ * password pair is the proof of ownership instead of a bearer token.
+ *
+ * What is removed: login credentials, every session, password reset links, role
+ * assignments, and the identifying fields of the business profiles (business
+ * name, address text, supplier contact email and UPI id).
+ *
+ * What is kept: order, pledge and payment rows, because the other side of each
+ * pool relies on them for accounting and disputes. They are retained against a
+ * tombstoned account, not a person.
+ *
+ * Deletion is refused while the account still has something in flight - an ACTIVE
+ * pool for a supplier, an unpaid/SUBMITTED order for a kitchen - because deleting
+ * mid-transaction would strand the other businesses in that pool.
+ */
+async function deleteAccount(req, res) {
+  const { email, password } = req.body || {};
+
+  if (!email || typeof email !== 'string' || !EMAIL_PATTERN.test(email.trim())) {
+    return res.status(400).json({
+      success: false,
+      error: { code: 'VALIDATION_ERROR', message: 'A valid email address is required' },
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  if (!password || typeof password !== 'string') {
+    return res.status(400).json({
+      success: false,
+      error: { code: 'VALIDATION_ERROR', message: 'Password is required to confirm account deletion' },
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  try {
+    const user = await prisma.users.findUnique({ where: { email: email.trim().toLowerCase() } });
+    const passwordIsValid = user ? await comparePassword(password, user.password_hash) : false;
+
+    // Same message either way: the endpoint must not confirm which emails exist.
+    if (!user || !passwordIsValid) {
+      return res.status(401).json({
+        success: false,
+        error: {
+          code: 'INVALID_CREDENTIALS',
+          message: 'Invalid email or password. Nothing was deleted.'
+        },
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    const restaurants = await prisma.restaurants.findMany({
+      where: { owner_id: user.user_id },
+      select: { restaurant_id: true }
+    });
+    const supplier = await prisma.suppliers.findFirst({
+      where: { user_id: user.user_id },
+      select: { supplier_id: true }
+    });
+
+    if (supplier) {
+      const activePools = await prisma.buying_pools.count({
+        where: { status: 'ACTIVE', supplier_catalogue: { supplier_id: supplier.supplier_id } }
+      });
+      if (activePools > 0) {
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: 'ACCOUNT_HAS_ACTIVE_POOLS',
+            message: `Close or cancel your ${activePools} active buying pool(s) before deleting your account, so kitchens that pledged are not left in limbo.`
+          },
+          timestamp: new Date().toISOString()
+        });
+      }
+    }
+
+    if (restaurants.length > 0) {
+      const unsettledOrders = await prisma.micro_orders.count({
+        where: {
+          restaurant_id: { in: restaurants.map((restaurant) => restaurant.restaurant_id) },
+          payment_status: { in: ['PENDING', 'SUBMITTED'] }
+        }
+      });
+      if (unsettledOrders > 0) {
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: 'ACCOUNT_HAS_OPEN_ORDERS',
+            message: `You still have ${unsettledOrders} pledge(s) awaiting payment. Settle or cancel them before deleting your account.`
+          },
+          timestamp: new Date().toISOString()
+        });
+      }
+    }
+
+    const tombstone = crypto.randomBytes(8).toString('hex');
+    // A random password nobody holds: the row must keep a hash because the column
+    // is NOT NULL, but this account can never be signed into again.
+    const sealedPasswordHash = await hashPassword(crypto.randomBytes(32).toString('hex'));
+
+    await prisma.$transaction(async (tx) => {
+      await tx.refresh_tokens.deleteMany({ where: { user_id: user.user_id } });
+      await tx.password_reset_tokens.deleteMany({ where: { user_id: user.user_id } });
+      await tx.user_roles.deleteMany({ where: { user_id: user.user_id } });
+
+      await tx.users.update({
+        where: { user_id: user.user_id },
+        data: {
+          username: `deleted-${tombstone}`,
+          email: `deleted-${tombstone}@cobuy.invalid`,
+          password_hash: sealedPasswordHash
+        }
+      });
+
+      // The profile rows stay so order history keeps working; their identity is
+      // stripped, which is the de-identified retention the privacy policy promises.
+      await tx.restaurants.updateMany({
+        where: { owner_id: user.user_id },
+        data: { business_name: 'Deleted kitchen', address_text: null }
+      });
+
+      if (supplier) {
+        await tx.suppliers.update({
+          where: { supplier_id: supplier.supplier_id },
+          data: {
+            company_name: 'Deleted supplier',
+            contact_email: `deleted-${tombstone}@cobuy.invalid`,
+            upi_id: null
+          }
+        });
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        deleted: true,
+        message:
+          'Your account and personal details have been deleted. Order records that both sides relied on are kept without your identity.'
+      },
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    console.error('[Account Deletion Error]:', error);
+    return res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'The account could not be deleted. Nothing was changed. Please try again or email support.'
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
+}
+
 module.exports = {
   register,
   login,
@@ -934,6 +1094,7 @@ module.exports = {
   logout,
   requestPasswordReset,
   resetPassword,
+  deleteAccount,
   oauthAuthorize,
   oauthCallback,
   oauthHandoffExchange,

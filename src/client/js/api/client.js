@@ -309,6 +309,18 @@ class ApiClient {
     });
   }
 
+  /**
+   * Public account deletion. No bearer token: a locked-out or uninstalled user
+   * still has to be able to delete, so the email and password prove ownership.
+   */
+  async deleteAccount(email, password) {
+    return this.request('/api/users/account-deletion', {
+      method: 'POST',
+      auth: false,
+      body: { email, password }
+    });
+  }
+
   /** Redeems the single-use token from the emailed link. */
   async confirmPasswordReset(token, password) {
     return this.request('/api/users/password-reset/confirm', {
@@ -427,7 +439,8 @@ class ApiClient {
     return pools.map(normalizePool);
   }
 
-  async getNearbyPools(lat = 12.9716, lng = 77.5946, radius = 5000, status = 'ACTIVE') {
+  // 5200 m is the pledge radius: browsing never hides a pool a kitchen may join.
+  async getNearbyPools(lat = 12.9716, lng = 77.5946, radius = 5200, status = 'ACTIVE') {
     const pools = await this.request(
       `/api/pools/nearby${this.buildQuery({ lat, lng, radius, status })}`,
       { auth: false }

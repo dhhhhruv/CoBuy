@@ -63,7 +63,7 @@ CREATE TABLE user_roles (
   CONSTRAINT fk_user_roles_user FOREIGN KEY (user_id)
     REFERENCES users (user_id)
     ON DELETE CASCADE, -- If user is deleted, their role assignments are removed
-  CONSTRAINT chk_user_roles_name CHECK (role_name IN ('restaurant_owner', 'supplier'))
+  CONSTRAINT chk_user_roles_name CHECK (role_name IN ('restaurant_owner', 'supplier', 'admin'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 

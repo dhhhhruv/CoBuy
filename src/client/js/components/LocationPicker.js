@@ -29,6 +29,7 @@ const PHOTON = 'https://photon.komoot.io';
 const SEARCH_DEBOUNCE_MS = 300;
 const ADDRESS_DEBOUNCE_MS = 400;
 const MIN_QUERY_LENGTH = 3;
+const MAX_RESULTS = 5;
 
 let leafletPromise = null;
 
@@ -75,6 +76,29 @@ function featureCoordinates(feature) {
   const [lng, lat] = feature?.geometry?.coordinates || [];
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   return { lat, lng };
+}
+
+/** One Photon query. The lat/lon bias is soft, so far-away matches still come back. */
+async function fetchPhoton(query, centre, limit) {
+  const url = `${PHOTON}/api/?q=${encodeURIComponent(query)}` +
+    `&lat=${centre.lat.toFixed(5)}&lon=${centre.lng.toFixed(5)}&limit=${limit}`;
+  const response = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!response.ok) throw new Error('Search failed');
+  const data = await response.json();
+  return Array.isArray(data?.features) ? data.features : [];
+}
+
+/** Photon returns the same place from several layers; keep one row per coordinate. */
+function dedupeFeatures(features) {
+  const seen = new Set();
+  return features.filter((feature) => {
+    const coordinates = featureCoordinates(feature);
+    if (!coordinates) return false;
+    const key = `${coordinates.lat.toFixed(5)},${coordinates.lng.toFixed(5)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** Markup for a picker. `lat`/`lng` pre-fill the map centre. */
@@ -225,18 +249,43 @@ export function mountLocationPicker({ id, latInputId, lngInputId, addressInputId
     const centre = map ? map.getCenter() : { lat, lng };
     setStatus('Searching…');
     try {
-      const url = `${PHOTON}/api/?q=${encodeURIComponent(trimmed)}` +
-        `&lat=${centre.lat.toFixed(5)}&lon=${centre.lng.toFixed(5)}&limit=5`;
-      const res = await fetch(url, { headers: { Accept: 'application/json' } });
-      if (!res.ok) throw new Error('Search failed');
-      const data = await res.json();
-      const features = Array.isArray(data?.features) ? data.features.slice(0, 5) : [];
+      const tokens = trimmed.toLowerCase().split(/[\s,]+/).filter((token) => token.length >= 3);
+      const primary = dedupeFeatures(await fetchPhoton(trimmed, centre, 10));
+      let features = primary;
+
+      // Photon silently drops words it cannot match: "stanza living huelva
+      // house" comes back as unrelated Stanza Living houses, because no branch
+      // in Huelva is indexed. When a typed word appears in none (or almost
+      // none) of the results, it is the word doing the discriminating - the
+      // city - so query it on its own and show those hits first.
+      const completeMatch = primary.some((feature) => {
+        const label = featureLabel(feature).toLowerCase();
+        return tokens.every((token) => label.includes(token));
+      });
+
+      if (tokens.length > 1 && primary.length > 0 && !completeMatch) {
+        const presence = tokens.map((token) => ({
+          token,
+          hits: primary.reduce(
+            (count, feature) => count + (featureLabel(feature).toLowerCase().includes(token) ? 1 : 0),
+            0
+          )
+        }));
+        // Ties go to the later word: usually the most specific part of an address.
+        const rarest = presence.reduce((worst, item) => (item.hits <= worst.hits ? item : worst));
+
+        if (rarest.hits < primary.length) {
+          const fallback = dedupeFeatures(await fetchPhoton(rarest.token, centre, 10));
+          if (fallback.length) features = dedupeFeatures([...fallback, ...primary]);
+        }
+      }
+
+      features = features.slice(0, MAX_RESULTS);
 
       if (features.length === 0) {
         setStatus('No matches. Drag the map instead — the pin still gives exact coordinates.');
         return;
       }
-
       resultsEl.innerHTML = features
         .map((feature, index) => `
           <button type="button" class="location-picker__result" data-index="${index}" role="option">

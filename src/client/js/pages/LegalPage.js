@@ -41,6 +41,8 @@ function layout({ title, intro, sections }) {
         <a href="#/privacy">Privacy Policy</a>
         <span aria-hidden="true">·</span>
         <a href="#/terms">Terms of Service</a>
+        <span aria-hidden="true">·</span>
+        <a href="#/account-deletion">Delete your account</a>
       </p>
     </div>
   `;
@@ -134,12 +136,25 @@ export function renderPrivacyPage() {
     section(
       'Keeping and deleting your data',
       `<p>
-        We keep your data while your account exists. You can ask us to delete your
-        account and personal details at any time by writing to
-        <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>. We remove your
-        profile, email address and login credentials; order records that both
-        sides relied on may be kept in de-identified form for accounting and
-        dispute purposes.
+        We keep your data while your account exists. You can delete your account
+        yourself at any time on the
+        <a href="#/account-deletion">Delete your account</a> page — it works
+        without the app installed and without being signed in, and it needs only
+        your account email and password.
+      </p>
+      <p>
+        Deletion erases your email address, username and password, ends every
+        session, and removes the identifying details of your business profile. A
+        supplier's active pools, and a kitchen's pledges still awaiting payment,
+        have to be closed or settled first so other businesses are not left in
+        limbo; the page tells you what to clear.
+      </p>
+      <p>
+        Pledges, orders, delivery updates and payment references are kept in
+        de-identified form, because the other side of each pool relies on them for
+        accounting and disputes. If you cannot use the page, write to
+        <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> and we will delete
+        the account for you.
       </p>`
     ),
     section(
