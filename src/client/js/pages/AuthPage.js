@@ -136,6 +136,12 @@ export function renderAuthPage() {
           </button>
         </form>
 
+        <p class="auth-legal">
+          By continuing you agree to our
+          <a href="#/terms">Terms of Service</a> and
+          <a href="#/privacy">Privacy Policy</a>.
+        </p>
+
       </div>
     </div>
   `;
