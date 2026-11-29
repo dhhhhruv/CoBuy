@@ -211,7 +211,16 @@ class ApiClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refreshToken })
       });
-      if (!response.ok) return false;
+      if (!response.ok) {
+        // Another tab may have rotated this token a moment before us. The loser
+        // of that race must not clear the shared tokens: reuse whatever the
+        // winning tab has already stored and retry with its fresh access token.
+        const latestRefreshToken = this.getRefreshToken();
+        const latestAccessToken = this.getToken();
+        return Boolean(
+          latestAccessToken && latestRefreshToken && latestRefreshToken !== refreshToken
+        );
+      }
 
       const payload = await response.json();
       this.setTokens({

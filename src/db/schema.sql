@@ -75,16 +75,27 @@ CREATE TABLE user_roles (
 CREATE TABLE refresh_tokens (
   token_id CHAR(36) NOT NULL,
   user_id CHAR(36) NOT NULL,
+  -- Every rotation of one sign-in keeps the same family_id, so a replayed
+  -- (already rotated) token can be traced back and the whole session ended.
+  family_id CHAR(36) NOT NULL,
   token_hash VARCHAR(255) NOT NULL,
   expires_at TIMESTAMP NOT NULL,
   revoked BOOLEAN NOT NULL DEFAULT FALSE,
+  -- Millisecond precision: the rotation grace window compares this against
+  -- Date.now(), and a whole-second column can round into the future.
+  revoked_at TIMESTAMP(3) NULL DEFAULT NULL,
+  -- Why the row was revoked: 'rotated' (replaced by a refresh), 'reuse'
+  -- (leaked token replay, whole family ended), 'logout' or 'expired'.
+  -- Only 'rotated' and 'reuse' are treated as reuse when the token comes back.
+  revoked_reason VARCHAR(16) NULL DEFAULT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
   CONSTRAINT pk_refresh_tokens PRIMARY KEY (token_id),
   CONSTRAINT uq_refresh_tokens_hash UNIQUE (token_hash),
   CONSTRAINT fk_refresh_tokens_user FOREIGN KEY (user_id)
     REFERENCES users (user_id)
-    ON DELETE CASCADE
+    ON DELETE CASCADE,
+  KEY idx_refresh_tokens_family (family_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 

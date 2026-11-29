@@ -107,15 +107,19 @@ model user_roles {
 }
 
 model refresh_tokens {
-  token_id   String   @id @db.Char(36)
-  user_id    String   @db.Char(36)
-  token_hash String   @unique(map: "uq_refresh_tokens_hash") @db.VarChar(255)
-  expires_at DateTime @db.Timestamp(0)
-  revoked    Boolean  @default(false)
-  created_at DateTime @default(now()) @db.Timestamp(0)
-  users      users    @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_refresh_tokens_user")
+  token_id   String    @id @db.Char(36)
+  user_id    String    @db.Char(36)
+  family_id  String    @db.Char(36)
+  token_hash String    @unique(map: "uq_refresh_tokens_hash") @db.VarChar(255)
+  expires_at DateTime  @db.Timestamp(0)
+  revoked    Boolean   @default(false)
+  revoked_at DateTime? @db.Timestamp(3)
+  revoked_reason String? @db.VarChar(16)
+  created_at DateTime  @default(now()) @db.Timestamp(0)
+  users      users     @relation(fields: [user_id], references: [user_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_refresh_tokens_user")
 
   @@index([user_id], map: "fk_refresh_tokens_user")
+  @@index([family_id], map: "idx_refresh_tokens_family")
 }
 
 model password_reset_tokens {
