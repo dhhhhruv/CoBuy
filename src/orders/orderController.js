@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const prisma = require('../db/prisma');
 const { AppError } = require('../middleware/errorHandler');
 const lifecycle = require('../pools/poolLifecycle');
+const { PLEDGE_RADIUS_METERS } = require('../utils/geoUtils');
 
 // Delivery lifecycle: the supplier dispatches a fulfilled order and the kitchen
 // confirms receipt. It is deliberately separate from payment_status.
@@ -191,9 +192,10 @@ async function placeOrder(req, res, next) {
       throw new AppError('Cannot place order: Buying pool has expired', 400, 'POOL_EXPIRED');
     }
 
-    if (Number(pool.distance_meters) > 5000) {
+    // 5 km cluster rule plus the 200 m GPS buffer (see geoUtils).
+    if (Number(pool.distance_meters) > PLEDGE_RADIUS_METERS) {
       throw new AppError(
-        `Restaurant is ${(Number(pool.distance_meters) / 1000).toFixed(1)} km from the pool zone (maximum 5.0 km allowed).`,
+        `Restaurant is ${(Number(pool.distance_meters) / 1000).toFixed(1)} km from the pool zone (maximum ${(PLEDGE_RADIUS_METERS / 1000).toFixed(1)} km allowed).`,
         400,
         'CLUSTER_PROXIMITY_EXCEEDED'
       );
