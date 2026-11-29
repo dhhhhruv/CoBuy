@@ -4,7 +4,8 @@
 -- Owner: Dhruv (Database & Auth)
 -- 
 -- Normalization: Fully normalized to 3NF / BCNF.
--- 9 tables: the 8 core procurement tables plus refresh_tokens (auth extension).
+-- 10 tables: the 8 core procurement tables plus refresh_tokens and
+-- password_reset_tokens (auth extensions).
 -- ============================================================================
 
 -- Ensure the database exists and set the default database
@@ -17,6 +18,7 @@ USE cobuy_db;
 -- ----------------------------------------------------------------------------
 -- Safe Teardown: Drop in reverse dependency order (children before parents)
 -- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS password_reset_tokens;
 DROP TABLE IF EXISTS refresh_tokens;
 DROP TABLE IF EXISTS micro_orders;
 DROP TABLE IF EXISTS buying_pools;
@@ -81,6 +83,29 @@ CREATE TABLE refresh_tokens (
   CONSTRAINT pk_refresh_tokens PRIMARY KEY (token_id),
   CONSTRAINT uq_refresh_tokens_hash UNIQUE (token_hash),
   CONSTRAINT fk_refresh_tokens_user FOREIGN KEY (user_id)
+    REFERENCES users (user_id)
+    ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- ============================================================================
+-- 2c. PASSWORD_RESET_TOKENS Table
+-- One-time, short-lived credentials for the "forgot password" flow.
+-- Viva Note: only the SHA-256 hash of the token is stored, exactly like
+-- refresh_tokens, so a database leak cannot be replayed as a reset link.
+-- A row is single-use: used_at is stamped when the password is changed.
+-- ============================================================================
+CREATE TABLE password_reset_tokens (
+  token_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
+  token_hash VARCHAR(255) NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  used_at TIMESTAMP NULL DEFAULT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+  CONSTRAINT pk_password_reset_tokens PRIMARY KEY (token_id),
+  CONSTRAINT uq_password_reset_tokens_hash UNIQUE (token_hash),
+  CONSTRAINT fk_password_reset_tokens_user FOREIGN KEY (user_id)
     REFERENCES users (user_id)
     ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

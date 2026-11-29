@@ -73,6 +73,7 @@ export function renderAuthPage() {
           </button>
           <p class="form-help" style="margin-top: 0.5rem; text-align: center;">
             One tap, no password to remember. We only receive your verified name and email.
+            Password reset only applies to email accounts; Google accounts are recovered from Google.
           </p>
         </div>
 
@@ -88,6 +89,10 @@ export function renderAuthPage() {
             <label class="form-label" for="login-password">Password</label>
             <input type="password" id="login-password" class="form-control" placeholder="••••••••" autocomplete="current-password" required>
           </div>
+
+          <p class="form-help" style="text-align: right; margin: -0.25rem 0 0.75rem;">
+            <a href="#/forgot-password">Forgot password?</a>
+          </p>
 
           <button type="submit" id="btn-submit-login" class="btn btn-primary" style="width: 100%; margin-top: 0.5rem;">
             Sign In to CoBuy

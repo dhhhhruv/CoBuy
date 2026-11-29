@@ -271,6 +271,61 @@ set `TRUST_PROXY=1` so the real client address is used instead of the proxy's.
 
 ---
 
+### `POST /api/users/password-reset/request`
+- **Owner:** Dhruv (Database & Auth)
+- **Auth:** None (Public)
+- **Description:** Starts the forgot-password flow. Issues a single-use reset token (stored as a SHA-256 hash, valid for `PASSWORD_RESET_TTL_MINUTES`, default 30) and emails a link to `APP_BASE_URL/#/reset-password?token=...`. Requesting again invalidates any earlier unused link for that account.
+
+#### Request Body:
+```json
+{ "email": "owner@cloudkitchen.com" }
+```
+
+#### Response: `200 OK`
+The same response is returned whether or not the address belongs to an account, so the endpoint cannot be used to discover registered emails.
+```json
+{
+  "success": true,
+  "data": {
+    "message": "If an account exists for that email address, a password reset link is on its way.",
+    "emailSent": true
+  }
+}
+```
+
+`emailSent` is `false` when no provider is configured (`RESEND_API_KEY` unset). Outside production the response also carries `devResetUrl` so the flow works locally without an email account; in production the link is never returned and the missing configuration is logged instead.
+
+#### Errors
+- `400 VALIDATION_ERROR` for a malformed email address.
+- `429 RATE_LIMITED` after 5 requests per hour per client (50 in development).
+
+---
+
+### `POST /api/users/password-reset/confirm`
+- **Owner:** Dhruv (Database & Auth)
+- **Auth:** None (Public)
+- **Description:** Redeems a reset token once. Updates the password hash, burns the token, and revokes every refresh token for that user so sessions opened before the reset are ended.
+
+#### Request Body:
+```json
+{ "token": "<token from the emailed link>", "password": "newpassword456" }
+```
+
+#### Response: `200 OK`
+```json
+{
+  "success": true,
+  "data": { "message": "Password updated. Sign in with your new password." }
+}
+```
+
+#### Errors
+- `400 VALIDATION_ERROR` for a missing token or a password under 6 characters.
+- `400 INVALID_RESET_TOKEN` when the token is unknown, already used, or expired.
+- `429 RATE_LIMITED` after 10 attempts per 15 minutes per client.
+
+---
+
 ### `GET /api/users/oauth/authorize`
 - **Owner:** Dhruv (Database & Auth)
 - **Auth:** None (Public)
