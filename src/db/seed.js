@@ -223,6 +223,7 @@ async function seedOrder({ id, poolId, restaurantId, qty, unitPrice, paymentStat
       restaurant_id: restaurantId,
       requested_qty: qty,
       pledged_amount: Number((qty * unitPrice).toFixed(2)),
+      payment_mode: 'DEMO',
       payment_status: paymentStatus
     }
   });
