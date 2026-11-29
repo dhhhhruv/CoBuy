@@ -235,10 +235,21 @@ async function listPools(req, res, next) {
       where.supplier_catalogue = { supplier_id: supplierIdParam };
     }
 
+    const limitRaw = req.query.limit;
+    let take = 200;
+    if (limitRaw !== undefined && String(limitRaw).trim() !== '') {
+      const parsedLimit = Number(limitRaw);
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+        throw new AppError('limit must be an integer between 1 and 200', 400, 'VALIDATION_ERROR');
+      }
+      take = parsedLimit;
+    }
+
     const pools = await prisma.buying_pools.findMany({
       where,
       include: POOL_INCLUDE,
-      orderBy: { expiration_time: 'asc' }
+      orderBy: { expiration_time: 'asc' },
+      take
     });
 
     await attachExpirationEpochs(pools);
