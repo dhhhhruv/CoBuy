@@ -9,6 +9,8 @@ const { authenticate, requireRole } = require('../auth/authMiddleware');
 const { validatePathIds } = require('../middleware/security');
 const {
   placeOrder,
+  editQuantity,
+  reportOrder,
   getMyOrders,
   getPoolOrders,
   createPaymentIntent,
@@ -39,4 +41,6 @@ router.patch('/:id/payment', authenticate, validatePathIds('id'), updatePaymentS
 // PATCH /api/orders/:id/delivery — Supplier dispatches, kitchen confirms receipt
 router.patch('/:id/delivery', authenticate, validatePathIds('id'), updateDeliveryStatus);
 
+router.post('/:id/report', authenticate, requireRole(['restaurant_owner']), validatePathIds('id'), reportOrder);
+router.patch('/:id/quantity', authenticate, requireRole(['restaurant_owner']), validatePathIds('id'), editQuantity);
 module.exports = router;

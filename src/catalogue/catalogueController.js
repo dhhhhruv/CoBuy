@@ -64,7 +64,7 @@ async function listCatalogue(req, res, next) {
   try {
     const { supplierId, productId } = req.query;
 
-    const where = {};
+    const where = { retired_at: null };
     if (supplierId) where.supplier_id = supplierId;
     if (productId) where.product_id = productId;
 
@@ -93,7 +93,7 @@ async function getMyCatalogue(req, res, next) {
     const supplier = await resolveOwnedSupplier(req);
 
     const offers = await prisma.supplier_catalogue.findMany({
-      where: { supplier_id: supplier.supplier_id },
+      where: { supplier_id: supplier.supplier_id, retired_at: null },
       include: INCLUDE_RELATIONS,
       orderBy: { price_per_unit: 'asc' }
     });
@@ -140,6 +140,16 @@ async function createOffer(req, res, next) {
       }
     });
 
+    if (duplicate?.retired_at) {
+      const restored = await prisma.supplier_catalogue.updateMany({
+        where: { catalogue_id: duplicate.catalogue_id, retired_at: { not: null } },
+        data: { retired_at: null, price_per_unit: price, min_order_qty: moq }
+      });
+      if (restored.count) {
+        const offer = await prisma.supplier_catalogue.findUnique({ where: { catalogue_id: duplicate.catalogue_id }, include: INCLUDE_RELATIONS });
+        return res.status(201).json({ success: true, data: formatOffer(offer) });
+      }
+    }
     if (duplicate) {
       throw new AppError(
         'Your company already has an offer for this product. Update the existing offer instead.',
@@ -186,7 +196,7 @@ async function updateOffer(req, res, next) {
       include: INCLUDE_RELATIONS
     });
 
-    if (!offer) {
+    if (!offer || offer.retired_at) {
       throw new AppError('Catalogue offer not found', 404, 'CATALOGUE_OFFER_NOT_FOUND');
     }
     if (offer.supplier_id !== supplier.supplier_id) {
@@ -202,7 +212,7 @@ async function updateOffer(req, res, next) {
     }
 
     const updated = await prisma.supplier_catalogue.update({
-      where: { catalogue_id: id },
+      where: { catalogue_id: id, retired_at: null },
       data,
       include: INCLUDE_RELATIONS
     });
@@ -235,16 +245,15 @@ async function deleteOffer(req, res, next) {
       throw new AppError('You can only delete your own catalogue offers', 403, 'FORBIDDEN');
     }
 
-    const poolCount = await prisma.buying_pools.count({ where: { catalogue_id: id } });
-    if (poolCount > 0) {
-      throw new AppError(
-        `Cannot delete offer: ${poolCount} buying pool(s) were created from it`,
-        409,
-        'CATALOGUE_OFFER_IN_USE'
-      );
-    }
-
-    await prisma.supplier_catalogue.delete({ where: { catalogue_id: id } });
+    await require('../pools/poolLifecycle').expireStalePools(prisma);
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT catalogue_id FROM supplier_catalogue WHERE catalogue_id = ${id} FOR UPDATE`;
+      const active = await tx.buying_pools.findFirst({ where: { catalogue_id: id, status: 'ACTIVE' } });
+      if (active) throw new AppError('Close active pool ' + active.pool_id + ' before removing this offer.', 409, 'CATALOGUE_OFFER_IN_USE');
+      const history = await tx.buying_pools.count({ where: { catalogue_id: id } });
+      if (history) await tx.supplier_catalogue.update({ where: { catalogue_id: id }, data: { retired_at: new Date() } });
+      else await tx.supplier_catalogue.deleteMany({ where: { catalogue_id: id } });
+    });
 
     return res.status(200).json({
       success: true,

@@ -80,6 +80,8 @@ const accountDeletionLimiter = limiter({
   message: 'Too many account deletion attempts. Try again in 15 minutes.'
 });
 
+router.use(require('./browserSession'));
+
 // 1. Standard Authentication Routes
 router.post('/register', registerLimiter, authController.register);
 router.post('/login', loginLimiter, authController.login);

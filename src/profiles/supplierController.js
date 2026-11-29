@@ -98,8 +98,8 @@ async function createSupplier(req, res) {
     }
 
     await prisma.$executeRaw`
-      INSERT INTO suppliers (supplier_id, user_id, company_name, contact_email, upi_id, warehouse_coord)
-      VALUES (${supplierId}, ${req.user.userId}, ${cleanName}, ${cleanEmail}, ${upiCheck.value}, ST_GeomFromText(${pointWkt}, 4326))
+      INSERT INTO suppliers (supplier_id, user_id, company_name, contact_email, upi_id, contact_phone, warehouse_coord)
+      VALUES (${supplierId}, ${req.user.userId}, ${cleanName}, ${cleanEmail}, ${upiCheck.value}, ${req.body.contactPhone ?? null}, ST_GeomFromText(${pointWkt}, 4326))
     `;
 
     return res.status(201).json({
@@ -109,6 +109,8 @@ async function createSupplier(req, res) {
         userId: req.user.userId,
         companyName: cleanName,
         contactEmail: cleanEmail,
+        contactPhone: req.body.contactPhone ?? null,
+        verificationStatus: 'PENDING',
         upiId: upiCheck.value,
         warehouseLocation: {
           latitude: coordCheck.lat,
@@ -142,7 +144,7 @@ async function getMySupplier(req, res) {
         user_id AS userId,
         company_name AS companyName,
         contact_email AS contactEmail,
-        upi_id AS upiId,
+        upi_id AS upiId, contact_phone AS contactPhone, verification_status AS verificationStatus,
         ST_X(warehouse_coord) AS longitude,
         ST_Y(warehouse_coord) AS latitude
       FROM suppliers
@@ -169,7 +171,7 @@ async function getMySupplier(req, res) {
         userId: s.userId,
         companyName: s.companyName,
         contactEmail: s.contactEmail,
-        upiId: s.upiId || null,
+        upiId: s.upiId || null, contactPhone: s.contactPhone, verificationStatus: s.verificationStatus,
         warehouseLocation: {
           latitude: Number(s.latitude),
           longitude: Number(s.longitude)
@@ -303,6 +305,7 @@ async function updateSupplier(req, res, next) {
       data.contact_email = contactEmail.trim().toLowerCase();
     }
 
+    if (req.body.contactPhone !== undefined) data.contact_phone = req.body.contactPhone;
     if (upiId !== undefined) {
       const upiCheck = normalizeUpiId(upiId);
       if (!upiCheck.valid) {
@@ -346,7 +349,12 @@ async function updateSupplier(req, res, next) {
     }
 
     if (Object.keys(data).length > 0) {
-      await prisma.suppliers.update({ where: { supplier_id: id }, data });
+      const identityChanged = ['company_name', 'upi_id', 'contact_email', 'contact_phone'].some(key => key in data && data[key] !== existing[key]);
+      if (identityChanged && existing.verification_status !== 'SUSPENDED') data.verification_status = 'PENDING';
+      const changed = await prisma.suppliers.updateMany({
+        where: { supplier_id: id, verification_status: existing.verification_status, company_name: existing.company_name, upi_id: existing.upi_id, contact_email: existing.contact_email, contact_phone: existing.contact_phone }, data
+      });
+      if (!changed.count) return res.status(409).json({ error: { code: 'PROFILE_CHANGED', message: 'Profile changed. Reload and try again.' } });
     }
 
     if (coords) {
@@ -364,7 +372,7 @@ async function updateSupplier(req, res, next) {
         user_id AS userId,
         company_name AS companyName,
         contact_email AS contactEmail,
-        upi_id AS upiId,
+        upi_id AS upiId, contact_phone AS contactPhone, verification_status AS verificationStatus,
         ST_X(warehouse_coord) AS longitude,
         ST_Y(warehouse_coord) AS latitude
       FROM suppliers
@@ -380,7 +388,7 @@ async function updateSupplier(req, res, next) {
         userId: s.userId,
         companyName: s.companyName,
         contactEmail: s.contactEmail,
-        upiId: s.upiId || null,
+        upiId: s.upiId || null, contactPhone: s.contactPhone, verificationStatus: s.verificationStatus,
         warehouseLocation: { latitude: Number(s.latitude), longitude: Number(s.longitude) }
       },
       timestamp: new Date().toISOString()

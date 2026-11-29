@@ -201,7 +201,7 @@ async function runNegativeTests() {
       kitchenToken
     );
     assert(discoveryRes.status === 200, 'Pool discovery within 5 km succeeds');
-    const activePool = discoveryRes.body.data[0];
+    const activePool = discoveryRes.body.data.find(pool => Number(pool.targetMoq) - Number(pool.currentQty) > 50);
     assert(!!activePool, 'At least one active buying pool exists in cluster');
     const targetPoolId = activePool.poolId;
 

@@ -19,6 +19,9 @@ function stepState(done, current) {
 }
 
 export function renderOrderTracking(order) {
+  if (['EXPIRED','CANCELLED'].includes(order.poolStatus)) {
+    return `<p><strong>${order.poolStatus === 'EXPIRED' ? 'Expired' : 'Cancelled'}</strong> · No payment due.</p>`;
+  }
   const paid = order.paymentStatus === 'PAID';
   const submitted = order.paymentStatus === 'SUBMITTED';
   const dispatched = order.deliveryStatus === 'DISPATCHED' || order.deliveryStatus === 'RECEIVED';
@@ -33,13 +36,13 @@ export function renderOrderTracking(order) {
       state: 'done'
     },
     {
-      label: 'Pool reached its MOQ',
+      label: 'Pool fulfilled',
       detail: fulfilled ? 'Supplier minimum covered — terms locked' : `Waiting for the pool to fill (${order.poolStatus || 'ACTIVE'})`,
       at: null,
       state: stepState(fulfilled, !fulfilled)
     },
     {
-      label: 'Payment',
+      label: order.paymentMode === 'DEMO' ? 'Simulated payment' : 'Payment',
       detail: paid
         ? `Verified${order.paymentReference ? ` · UTR ${escapeHtml(order.paymentReference)}` : ''}`
         : submitted

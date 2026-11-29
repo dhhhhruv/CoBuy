@@ -42,6 +42,15 @@ export async function renderKitchenProfilePage() {
 
         <form id="form-kitchen-profile">
           <div class="form-group">
+            <label class="form-label" for="business-phone">Business phone</label>
+            <input class="form-control" id="business-phone" type="tel" maxlength="24" value="${escapeHtml(existing?.contactPhone || '')}">
+          </div>
+          ${existing ? `<p>Verification · ${escapeHtml(existing.verificationStatus || 'PENDING')}</p>` : ''}
+          <div class="form-group">
+            <label class="form-label" for="business-email">Business email</label>
+            <input class="form-control" id="business-email" type="email" maxlength="100" value="${escapeHtml(existing?.contactEmail || '')}">
+          </div>
+          <div class="form-group">
             <label class="form-label" for="kitchen-name">Kitchen Business Name</label>
             <input type="text" id="kitchen-name" class="form-control" required
                    value="${escapeHtml(existing?.businessName || 'Kitchen ' + (store.user?.username || ''))}">
@@ -81,7 +90,6 @@ export async function renderKitchenProfilePage() {
                 <input type="number" step="0.000001" id="kitchen-lng" class="form-control" value="${lng}" required>
               </div>
             </div>
-            <span class="form-help">Saved as MySQL <code>POINT SRID 4326</code>; proximity uses <code>ST_Distance_Sphere</code>.</span>
           </details>
 
           <div class="form-actions">
@@ -113,6 +121,8 @@ export function bindKitchenProfileEvents(router) {
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const payload = {
+      contactPhone: document.getElementById('business-phone').value.trim() || null,
+      contactEmail: document.getElementById('business-email').value.trim() || null,
       businessName: document.getElementById('kitchen-name').value.trim(),
       addressText: document.getElementById('kitchen-address').value.trim(),
       walletBalance: Number(document.getElementById('kitchen-wallet').value || 0),

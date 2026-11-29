@@ -30,6 +30,11 @@ export async function renderSupplierProfilePage() {
 
         <form id="form-supplier-profile">
           <div class="form-group">
+            <label class="form-label" for="business-phone">Business phone</label>
+            <input class="form-control" id="business-phone" type="tel" maxlength="24" value="${escapeHtml(existing?.contactPhone || '')}">
+          </div>
+          ${existing ? `<p>Verification · ${escapeHtml(existing.verificationStatus || 'PENDING')}</p>` : ''}
+          <div class="form-group">
             <label class="form-label" for="sup-name">Company Name</label>
             <input type="text" id="sup-name" class="form-control" required
                    value="${escapeHtml(existing?.companyName || 'Supplier ' + (store.user?.username || ''))}">
@@ -104,6 +109,7 @@ export function bindSupplierProfileEvents(router) {
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const payload = {
+      contactPhone: document.getElementById('business-phone').value.trim() || null,
       companyName: document.getElementById('sup-name').value.trim(),
       contactEmail: document.getElementById('sup-email').value.trim(),
       upiId: document.getElementById('sup-upi').value.trim() || null,

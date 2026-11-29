@@ -31,9 +31,10 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * familyId groups every rotation of one sign-in. A new sign-in starts a new
  * family, so ending one device's session never touches another's.
  */
-async function issueTokenPair(user, roles, familyId = crypto.randomUUID()) {
+async function issueTokenPair(user, roles, familyId = crypto.randomUUID(), database = prisma) {
   const payload = {
     userId: user.user_id,
+    familyId,
     username: user.username,
     email: user.email,
     roles
@@ -44,11 +45,11 @@ async function issueTokenPair(user, roles, familyId = crypto.randomUUID()) {
 
   // A session that never idles out must not grow the table without bound: drop
   // this user's rows that are already past their window before adding another.
-  await prisma.refresh_tokens.deleteMany({
+  await database.refresh_tokens.deleteMany({
     where: { user_id: user.user_id, expires_at: { lt: new Date() } }
   });
 
-  await prisma.refresh_tokens.create({
+  await database.refresh_tokens.create({
     data: {
       token_id: crypto.randomUUID(),
       user_id: user.user_id,
@@ -402,18 +403,16 @@ async function refresh(req, res) {
 
     // Claim the token atomically: only one concurrent request can rotate it, so
     // two parallel refreshes cannot both mint a live token from one chain.
-    const claimed = await prisma.refresh_tokens.updateMany({
-      where: { token_id: storedToken.token_id, revoked: false },
-      data: { revoked: true, revoked_at: now, revoked_reason: 'rotated' }
+    const newTokens = await prisma.$transaction(async tx => {
+      const claimed = await tx.refresh_tokens.updateMany({
+        where: { token_id: storedToken.token_id, revoked: false },
+        data: { revoked: true, revoked_at: now, revoked_reason: 'rotated' }
+      });
+      if (!claimed.count) return null;
+      const user = storedToken.users;
+      return issueTokenPair(user, user.user_roles.map(r => r.role_name), storedToken.family_id, tx);
     });
-
-    if (claimed.count === 0) return rejectInvalid();
-
-    const user = storedToken.users;
-    const roles = user.user_roles.map(r => r.role_name);
-
-    // Same family, fresh window: this is the rotation that keeps the user signed in.
-    const newTokens = await issueTokenPair(user, roles, storedToken.family_id);
+    if (!newTokens) return rejectInvalid();
 
     return res.status(200).json({
       success: true,
@@ -983,6 +982,7 @@ async function deleteAccount(req, res) {
       });
     }
 
+    await require('../pools/poolLifecycle').expireStalePools(prisma);
     const restaurants = await prisma.restaurants.findMany({
       where: { owner_id: user.user_id },
       select: { restaurant_id: true }
@@ -1012,6 +1012,7 @@ async function deleteAccount(req, res) {
       const unsettledOrders = await prisma.micro_orders.count({
         where: {
           restaurant_id: { in: restaurants.map((restaurant) => restaurant.restaurant_id) },
+          buying_pools: { status: { in: ['ACTIVE', 'FULFILLED'] } },
           payment_status: { in: ['PENDING', 'SUBMITTED'] }
         }
       });
@@ -1050,7 +1051,7 @@ async function deleteAccount(req, res) {
       // stripped, which is the de-identified retention the privacy policy promises.
       await tx.restaurants.updateMany({
         where: { owner_id: user.user_id },
-        data: { business_name: 'Deleted kitchen', address_text: null }
+        data: { business_name: 'Deleted kitchen', address_text: null, contact_email: null, contact_phone: null, verification_status: 'SUSPENDED' }
       });
 
       if (supplier) {
@@ -1059,6 +1060,7 @@ async function deleteAccount(req, res) {
           data: {
             company_name: 'Deleted supplier',
             contact_email: `deleted-${tombstone}@cobuy.invalid`,
+            contact_phone: null, verification_status: 'SUSPENDED',
             upi_id: null
           }
         });

@@ -152,18 +152,18 @@ export async function renderCreatePoolPage(params, query) {
             <span class="form-help">After this window the pool stops accepting pledges (1–90 days).</span>
           </div>
 
+          <label class="form-label" for="closing-minimum">Minimum accepted at deadline (optional)</label>
+          <input class="form-control" id="closing-minimum" type="number" min="0.01" step="0.01" placeholder="Use full MOQ">
           <div id="pool-preview" style="background-color: var(--bg); padding: 1rem; border-radius: var(--radius-card); margin-bottom: 1.5rem; font-size: 0.85rem;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 0.35rem;">
-              <span style="color: var(--text-2);">Target MOQ (snapshot):</span>
+              <span style="color: var(--text-2);">Target MOQ</span>
               <strong id="preview-moq">—</strong>
             </div>
             <div style="display: flex; justify-content: space-between;">
-              <span style="color: var(--text-2);">Wholesale price (snapshot):</span>
+              <span style="color: var(--text-2);">Wholesale price</span>
               <strong id="preview-price">—</strong>
             </div>
-            <p style="font-size: 0.75rem; color: var(--text-2); margin-top: 0.6rem;">
-              <code>target_moq</code> and <code>unit_price</code> are copied now, so later catalogue edits cannot change this pool.
-            </p>
+
           </div>
 
           <button type="submit" id="btn-create-pool" class="btn btn-primary" style="width: 100%;"
@@ -247,6 +247,7 @@ export function bindCreatePoolEvents(router) {
         catalogueId: select.value,
         latitude: Number(document.getElementById('pool-lat').value),
         longitude: Number(document.getElementById('pool-lng').value),
+        minimumAtClose: document.getElementById('closing-minimum').value || null,
         durationDays: Number(document.getElementById('pool-duration').value)
       });
       showToast('Buying pool activated. Nearby kitchens can now join.', 'success');

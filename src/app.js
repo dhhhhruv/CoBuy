@@ -75,7 +75,7 @@ app.use(cors({
     return callback(null, !origin || allowedOrigins.has(normalizeOrigin(origin)));
   },
   methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-CoBuy-Session'],
   maxAge: 600
 }));
 
@@ -128,6 +128,7 @@ app.get(['/privacy', '/terms', '/account-deletion'], (req, res) => {
 // ----------------------------------------------------------------------------
 // API Routes:
 // ----------------------------------------------------------------------------
+app.use('/api/reviews', require('./profiles/reviews'));
 app.use('/api/users', authRoutes);
 app.use('/api/restaurants', restaurantRoutes);
 app.use('/api/suppliers', supplierRoutes);
@@ -155,7 +156,7 @@ app.get('/health', async (req, res) => {
   };
 
   if (!dbStatus.connected) {
-    responsePayload.databaseError = dbStatus.error;
+    if (!IS_PRODUCTION) responsePayload.databaseError = dbStatus.error;
     // Return 503 Service Unavailable if database is unreachable
     return res.status(503).json(responsePayload);
   }

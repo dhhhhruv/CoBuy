@@ -76,15 +76,13 @@ function isExpired(pool, now = new Date()) {
  *
  * @returns {number} number of pools moved to EXPIRED
  */
-async function expireStalePools(prisma, now = new Date()) {
-  const result = await prisma.buying_pools.updateMany({
-    where: {
-      status: POOL_STATUSES.ACTIVE,
-      expiration_time: { lte: now }
-    },
-    data: { status: POOL_STATUSES.EXPIRED }
-  });
-  return result.count || 0;
+async function expireStalePools(prisma) {
+  return prisma.$executeRaw`
+    UPDATE buying_pools
+    SET status = CASE WHEN current_qty >= COALESCE(minimum_at_close, target_moq)
+                      THEN 'FULFILLED' ELSE 'EXPIRED' END
+    WHERE status = 'ACTIVE' AND expiration_time <= CURRENT_TIMESTAMP
+  `;
 }
 
 /** Status implied by the aggregate quantity against the target MOQ. */

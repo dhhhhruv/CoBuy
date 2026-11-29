@@ -16,7 +16,6 @@ optional and gives you free HTTPS.
    - `22` (SSH) — ideally restricted to your IP
    - `80` (HTTP)
    - `443` (HTTPS)
-   - `5055` only while testing without Caddy — remove it afterwards
 
 Attach a **static IP** so the address never changes.
 
@@ -52,13 +51,15 @@ JWT_SECRET=<64 random characters — openssl rand -hex 32>
 DB_HOST=db
 DB_PORT=3306
 DB_USER=root
-DB_PASSWORD=<pick a strong password, letters and numbers only>
+DB_PASSWORD=<existing MySQL admin password, or a new one for an empty volume>
+APP_DB_PASSWORD=<separate value from openssl rand -hex 32>
+PAYMENT_MODE=demo
 DB_NAME=cobuy_db
 TRUST_PROXY=1
 DOMAIN=cobuy.example.com        # only needed for HTTPS
 ```
 
-Leave `DATABASE_URL` alone — `docker-compose.yml` rebuilds it for the container
+Keep your existing MySQL admin password and database name on upgrades. Use a different random `APP_DB_PASSWORD` for the application account. Leave `DATABASE_URL` alone — `docker-compose.yml` rebuilds it for the container
 network. Keep `DB_PASSWORD` alphanumeric: it is embedded in a URL.
 
 OAuth stays on `OAUTH_NOT_CONFIGURED` until you create Google credentials. The
@@ -88,16 +89,11 @@ curl -s localhost:5055/health
 `/health` should report `"status":"healthy"`. The first `up` starts MySQL, so
 the app may answer `"degraded"` for about 30 seconds before it flips.
 
-### Create the tables — once, on a fresh database
+### Upgrade an existing deployment
 
-```bash
-docker compose exec app npm run db:migrate
-```
+Back up the database off the instance and verify a restore before rollout. Keep the existing Compose project name, volume, DB_NAME and DB_PASSWORD. Add APP_DB_PASSWORD as described above. Stop the old app during the rollout. Run `docker compose up -d --build` and inspect `docker compose logs migrate`. The one-shot migration runs before the application, preserves the existing rows, and creates the restricted SQL account. A failed migration can be retried. Leave the MySQL volume in place. If an application rollback is required, stop writes and roll back the application together with a reviewed recovery plan for orders created under the new rules. The old schema reset script must never run against this volume.
 
-> **Warning:** `prisma/schema.sql` starts with `DROP TABLE IF EXISTS` for every
-> table. Running `db:migrate` again wipes all data. First deploy only.
-
----
+**Payment cutover.** New orders default to simulated payments. Existing payment records retain their original meaning. Reconcile any outstanding transfers before enabling `PAYMENT_MODE=live`. A trusted database operator can grant a designated account the existing `admin` application role by adding a row to `user_roles` for its verified user ID. Sign in to **Account details → Business verification**, verify the business by an independently sourced phone number, verify ownership of the supplier’s UPI payee separately, then record the review. Personal IDs, bank credentials and OTPs do not belong in review notes. Both businesses must be verified before a real transfer. A changed payee on an issued order requires reconciliation. Reports appear in the same reviewer screen. CoBuy records references and does not offer escrow or bank-confirmed delivery.
 
 ## 5. HTTPS with a domain
 
@@ -137,7 +133,7 @@ The MySQL volume (`db_data`) survives rebuilds, so data is kept.
 ```bash
 docker compose logs -f app     # app logs
 docker compose logs -f db      # MySQL logs
-docker compose restart app     # after an .env change
+docker compose up -d app     # after an .env change
 docker compose down            # stop (data kept)
 docker compose down -v         # stop AND delete the database
 ```

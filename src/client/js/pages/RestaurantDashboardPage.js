@@ -121,13 +121,7 @@ export async function renderRestaurantDashboardPage() {
         </div>
       ` : ''}
 
-      <div class="card">
-        <h4 style="font-weight: 700; margin-bottom: 0.25rem;">How CoBuy Group Buying Works</h4>
-        <p style="font-size: 0.875rem; color: var(--text-2);">
-          You pledge only what your kitchen needs (e.g. 150 kg). Nearby kitchens in your 5 km cluster contribute the rest.
-          Once the pool reaches the wholesale MOQ, the collective order is fulfilled at bulk rates.
-        </p>
-      </div>
+
     </div>
   `;
 }
