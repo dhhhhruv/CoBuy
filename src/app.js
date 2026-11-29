@@ -184,7 +184,7 @@ app.get('/health', async (req, res) => {
   };
 
   if (!dbStatus.connected) {
-    responsePayload.databaseError = dbStatus.error;
+    responsePayload.databaseError = IS_PRODUCTION ? 'Database unavailable' : dbStatus.error;
     // Return 503 Service Unavailable if database is unreachable
     return res.status(503).json(responsePayload);
   }
