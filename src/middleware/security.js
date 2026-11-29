@@ -124,10 +124,18 @@ function readIdentifier(value, field) {
   return value.trim();
 }
 
+/** Prevents browsers and shared proxies from caching authenticated API JSON. */
+function noStoreApiResponses(req, res, next) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  return next();
+}
+
 module.exports = {
   IDENTIFIER_PATTERN,
   rejectUnsafePayloads,
   validatePathIds,
+  noStoreApiResponses,
   readString,
   readIdentifier
 };

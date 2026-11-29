@@ -20,7 +20,7 @@ const catalogueRoutes = require('./catalogue/catalogueRoutes');
 const poolRoutes = require('./pools/poolRoutes');
 const orderRoutes = require('./orders/orderRoutes');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
-const { rejectUnsafePayloads } = require('./middleware/security');
+const { rejectUnsafePayloads, noStoreApiResponses } = require('./middleware/security');
 
 // Load environment configuration
 dotenv.config();
@@ -155,6 +155,7 @@ const apiLimiter = rateLimit({
 // ----------------------------------------------------------------------------
 // API Routes:
 // ----------------------------------------------------------------------------
+app.use('/api', noStoreApiResponses);
 app.use('/api', apiLimiter);
 app.use('/api/users', authRoutes);
 app.use('/api/restaurants', restaurantRoutes);
@@ -199,10 +200,27 @@ app.use(errorHandler);
 
 // Start the server if this file is executed directly
 if (require.main === module) {
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`[CoBuy Backend] Server is running on http://localhost:${PORT}`);
     console.log(`[CoBuy Backend] Health check available at http://localhost:${PORT}/health`);
   });
+
+  const shutdown = (signal) => {
+    console.log(`[CoBuy Backend] ${signal} received; closing HTTP server...`);
+    server.close(async () => {
+      try {
+        await prisma.$disconnect();
+      } catch (err) {
+        // Ignore disconnect errors on shutdown
+      }
+      process.exit(0);
+    });
+    // Force exit if connections hang beyond 10 seconds
+    setTimeout(() => process.exit(1), 10000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 module.exports = app;
