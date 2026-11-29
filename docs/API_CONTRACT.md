@@ -7,7 +7,7 @@
 
 ## 1. General Conventions
 
-- **Base URL:** `http://localhost:5000`
+- **Base URL:** `http://localhost:5055`
 - **Content-Type:** `application/json`
 - **Authentication:** Bearer token passed in the `Authorization` header:
   ```http
@@ -354,8 +354,14 @@ Returns `{ token, accessToken, refreshToken, tokenType, expiresIn, user }`.
   caller-supplied email address. It now returns `404 NOT_FOUND`.
 
 OIDC sign-in only succeeds with a real authorization code exchanged against Google; mock and
-forged codes are rejected (`401 OAUTH_EXCHANGE_REJECTED`). If the Google client is not configured,
-`/api/users/oauth/authorize` and the exchange endpoints return `503 OAUTH_NOT_CONFIGURED`.
+forged codes are rejected (`401 OAUTH_EXCHANGE_REJECTED`). If the Google client is not configured
+(or still holds a placeholder such as `mock-google-client-id`), `/api/users/oauth/authorize` and
+the exchange endpoints return `503 OAUTH_NOT_CONFIGURED` with a message naming the problem.
+
+For localhost the `redirect_uri` is derived from `PORT`
+(`http://localhost:<PORT>/api/users/oauth/callback`) so it always matches the running server; that
+exact URI must be registered as an authorised redirect URI for the Google client. A non-loopback
+`OAUTH_GOOGLE_REDIRECT_URI` is still honoured for deployments.
 
 ## 4. Product & Catalogue Management (Shaaz's Area)
 

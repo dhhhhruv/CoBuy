@@ -8,7 +8,7 @@
 
 const API_BASE_URL = window.location.protocol.startsWith('http')
   ? window.location.origin
-  : 'http://localhost:5000';
+  : 'http://localhost:5055';
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = 'NETWORK_ERROR', details = null } = {}) {

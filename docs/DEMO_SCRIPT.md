@@ -7,10 +7,10 @@ Every step has a fallback so a failed request does not derail the demo.
 
 ```bash
 npm run db:seed     # idempotent: refreshes pool deadlines
-npm start           # http://localhost:5000
+npm start           # http://localhost:5055
 ```
 
-Open `http://localhost:5000/` in one tab and `http://localhost:5000/health` in
+Open `http://localhost:5055/` in one tab and `http://localhost:5055/health` in
 another. The health banner should show `database: CONNECTED`.
 
 Say: *"The seed recreates the tomato example from the report: Fresh Foods sells
@@ -25,7 +25,7 @@ tomatoes at ₹20/kg with a 500 kg MOQ, and pool BP01 already holds 350 kg."*
    and hides pools outside 5 km. The progress bar reads `current_qty / target_moq`."*
 
 Fallback: if the UI is unavailable, run
-`curl "localhost:5000/api/pools/nearby?lat=12.9716&lng=77.5946&radius=5000"`.
+`curl "localhost:5055/api/pools/nearby?lat=12.9716&lng=77.5946&radius=5000"`.
 
 ## 2:00 — Kitchen pledges the remaining 150 kg
 
@@ -37,7 +37,7 @@ Say: *"The insert, the quantity update and the status change happen in one
 transaction. The pool row is locked with `SELECT ... FOR UPDATE` first, so a
 simultaneous pledge cannot overwrite this one."*
 
-Fallback: `curl -X POST localhost:5000/api/orders -H "Authorization: Bearer <token>"
+Fallback: `curl -X POST localhost:5055/api/orders -H "Authorization: Bearer <token>"
 -H "Content-Type: application/json" -d '{"poolId":"...","requestedQty":150}'`.
 
 ## 3:15 — Payment status

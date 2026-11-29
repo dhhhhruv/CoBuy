@@ -16,6 +16,50 @@ const GOOGLE_CONFIG = {
   scopes: ['openid', 'email', 'profile']
 };
 
+const DEFAULT_PORT = 5055;
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+// Values copied from .env.example or made up for a demo. Google answers these
+// with 401 invalid_client, so they are treated as "not configured" instead.
+const PLACEHOLDER_PATTERN = /^(mock|test|demo|dummy|fake|placeholder|change-?me|your[_-]|<)/i;
+
+function readClientId() {
+  const value = (process.env.OAUTH_GOOGLE_CLIENT_ID || '').trim();
+  if (!value || PLACEHOLDER_PATTERN.test(value)) return null;
+  return value;
+}
+
+function isLoopbackUrl(url) {
+  try {
+    return LOOPBACK_HOSTS.includes(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The redirect URI must match the port the API is actually listening on,
+ * otherwise Google rejects the sign-in. Loopback URIs are therefore derived
+ * from PORT instead of being read from a value that can drift; a deployed
+ * (non-loopback) origin may still be supplied explicitly.
+ */
+function getRedirectUri() {
+  const configured = (process.env.OAUTH_GOOGLE_REDIRECT_URI || '').trim();
+  if (configured && !isLoopbackUrl(configured)) {
+    return configured;
+  }
+  return `http://localhost:${process.env.PORT || DEFAULT_PORT}/api/users/oauth/callback`;
+}
+
+function notConfiguredError() {
+  const placeholder = (process.env.OAUTH_GOOGLE_CLIENT_ID || '').trim();
+  const message = placeholder
+    ? `Google OAuth is not configured: OAUTH_GOOGLE_CLIENT_ID is a placeholder ("${placeholder}"). Create an OAuth 2.0 Web application client in Google Cloud Console, then set the real client id and secret.`
+    : 'Google OAuth is not configured: set OAUTH_GOOGLE_CLIENT_ID and OAUTH_GOOGLE_CLIENT_SECRET before using OIDC sign-in.';
+  const err = new Error(message);
+  err.code = 'OAUTH_NOT_CONFIGURED';
+  return err;
+}
+
 /**
  * Builds the OAuth2 / OIDC authorization URL for redirection.
  *
@@ -28,13 +72,11 @@ const GOOGLE_CONFIG = {
 function getAuthorizationUrl({
   provider = 'google',
   role = 'restaurant_owner',
-  redirectUri = process.env.OAUTH_GOOGLE_REDIRECT_URI || 'http://localhost:5000/api/users/oauth/callback'
+  redirectUri = getRedirectUri()
 }) {
-  const clientId = process.env.OAUTH_GOOGLE_CLIENT_ID;
+  const clientId = readClientId();
   if (!clientId) {
-    const err = new Error('Google OAuth is not configured: set OAUTH_GOOGLE_CLIENT_ID (and OAUTH_GOOGLE_CLIENT_SECRET) before using OIDC sign-in.');
-    err.code = 'OAUTH_NOT_CONFIGURED';
-    throw err;
+    throw notConfiguredError();
   }
 
   // The state carries the selected role and a random nonce, signed by this server.
@@ -89,18 +131,16 @@ function parseOAuthState(stateString) {
  * @param {string} redirectUri - Must match the redirect_uri used in authorize
  * @returns {Promise<object>} Identity profile: { email, name, sub, provider }
  */
-async function exchangeCodeForProfile(code, redirectUri = process.env.OAUTH_GOOGLE_REDIRECT_URI || 'http://localhost:5000/api/users/oauth/callback') {
+async function exchangeCodeForProfile(code, redirectUri = getRedirectUri()) {
   if (!code || typeof code !== 'string') {
     throw new Error('Authorization code is required');
   }
 
-  const clientId = process.env.OAUTH_GOOGLE_CLIENT_ID;
-  const clientSecret = process.env.OAUTH_GOOGLE_CLIENT_SECRET;
+  const clientId = readClientId();
+  const clientSecret = (process.env.OAUTH_GOOGLE_CLIENT_SECRET || '').trim();
 
-  if (!clientId || !clientSecret) {
-    const err = new Error('Google OAuth is not configured: set OAUTH_GOOGLE_CLIENT_ID and OAUTH_GOOGLE_CLIENT_SECRET.');
-    err.code = 'OAUTH_NOT_CONFIGURED';
-    throw err;
+  if (!clientId || !clientSecret || PLACEHOLDER_PATTERN.test(clientSecret)) {
+    throw notConfiguredError();
   }
 
   const tokenRes = await fetch(GOOGLE_CONFIG.tokenUrl, {
@@ -153,6 +193,7 @@ async function exchangeCodeForProfile(code, redirectUri = process.env.OAUTH_GOOG
 
 module.exports = {
   GOOGLE_CONFIG,
+  getRedirectUri,
   getAuthorizationUrl,
   parseOAuthState,
   exchangeCodeForProfile
