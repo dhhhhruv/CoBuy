@@ -243,6 +243,9 @@ CREATE TABLE micro_orders (
     REFERENCES restaurants (restaurant_id)
     ON DELETE RESTRICT,
   CONSTRAINT uq_orders_pool_restaurant UNIQUE (pool_id, restaurant_id),
+  -- A UPI reference is unique per transfer. MySQL allow multiple NULLs here,
+  -- so unpaid orders are unaffected while a submitted UTR cannot be reused.
+  CONSTRAINT uq_orders_payment_reference UNIQUE (payment_reference),
   CONSTRAINT chk_orders_qty CHECK (requested_qty > 0.00),
   CONSTRAINT chk_orders_pledge CHECK (pledged_amount >= 0.00),
   CONSTRAINT chk_orders_payment_status CHECK (payment_status IN ('PENDING', 'SUBMITTED', 'PAID')),

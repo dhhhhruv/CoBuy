@@ -646,6 +646,21 @@ async function updatePaymentStatus(req, res, next) {
           'INVALID_PAYMENT_REFERENCE'
         );
       }
+
+      // One transfer, one order. Reusing a UTR (by mistake or on purpose) would
+      // let a single payment mark two orders as settled.
+      const referenceTaken = await prisma.micro_orders.findFirst({
+        where: { payment_reference: reference, order_id: { not: id } },
+        select: { order_id: true }
+      });
+      if (referenceTaken) {
+        throw new AppError(
+          'That UPI reference is already recorded against another order. Check the UTR in your payment app.',
+          409,
+          'PAYMENT_REFERENCE_IN_USE'
+        );
+      }
+
       data.payment_reference = reference;
     }
 
@@ -663,10 +678,24 @@ async function updatePaymentStatus(req, res, next) {
       data.payment_reference = null;
     }
 
-    const updated = await prisma.micro_orders.update({
-      where: { order_id: id },
-      data
-    });
+    let updated;
+    try {
+      updated = await prisma.micro_orders.update({
+        where: { order_id: id },
+        data
+      });
+    } catch (err) {
+      // Two kitchens submitting the same UTR at the same moment both pass the
+      // check above; the unique index decides, and the loser gets a clear 409.
+      if (err.code === 'P2002') {
+        throw new AppError(
+          'That UPI reference is already recorded against another order. Check the UTR in your payment app.',
+          409,
+          'PAYMENT_REFERENCE_IN_USE'
+        );
+      }
+      throw err;
+    }
 
     return res.status(200).json({
       success: true,
