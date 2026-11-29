@@ -20,6 +20,15 @@ Summary of changes prepared for review before submission. All changes are backwa
 ### Shared Product Tampering Guard — `src/catalogue/productController.js`
 - Updated `updateProduct` (`PATCH /api/products/:id`) to return `409 PRODUCT_IN_USE` if any other supplier already has a `supplier_catalogue` offer referencing that product, preventing one supplier from renaming or changing the unit of another supplier's active product.
 
+### API Cache-Control (`no-store`) — `src/middleware/security.js`, `src/app.js`
+- Added `noStoreApiResponses` middleware on `/api/*` (`Cache-Control: no-store, no-cache, must-revalidate, private`, `Pragma: no-cache`) so browsers and shared proxies never cache sensitive authenticated JSON responses.
+
+### Bounded Pool Listing — `src/pools/poolController.js`
+- Added an integer `limit` query parameter (`1..200`, default `200`) to `GET /api/pools` so unauthenticated or bot requests cannot trigger unbounded table dumps.
+
+### Graceful Server Shutdown — `src/app.js`
+- Added `SIGTERM` / `SIGINT` handlers to close the HTTP server and disconnect Prisma cleanly instead of aborting in-flight transactions on restart.
+
 ---
 
 ## 2. Limited-Time Order Quantity Editing
