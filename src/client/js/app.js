@@ -22,8 +22,16 @@ import { renderSupplierDashboardPage, bindSupplierDashboardEvents } from './page
 import { renderSupplierProfilePage, bindSupplierProfileEvents } from './pages/SupplierProfilePage.js';
 import { renderCataloguePage, bindCatalogueEvents } from './pages/CataloguePage.js';
 import { renderCreatePoolPage, bindCreatePoolEvents } from './pages/CreatePoolPage.js';
+import { renderPrivacyPage, renderTermsPage } from './pages/LegalPage.js';
 
 const router = new Router();
+
+// /privacy and /terms are also served as real paths so they can be linked from
+// outside the app (Google's OAuth consent screen, the Play Store listing). Map
+// them onto the hash routes the SPA understands.
+if (['/privacy', '/terms'].includes(window.location.pathname) && !window.location.hash) {
+  window.location.hash = window.location.pathname;
+}
 
 function homeFor(role) {
   return role === 'supplier' ? '/supplier/dashboard' : '/dashboard';
@@ -51,6 +59,10 @@ router.register('/auth/callback', {
   render: renderOAuthCallbackPage,
   afterRender: (params, query) => bindOAuthCallbackEvents(router, query)
 });
+
+// Public legal pages: these must be readable without signing in.
+router.register('/privacy', { render: renderPrivacyPage });
+router.register('/terms', { render: renderTermsPage });
 
 router.register('/dashboard', {
   auth: true,

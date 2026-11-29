@@ -702,59 +702,83 @@ textarea.form-control {
 .modal-close:hover { color: var(--text); }
 
 /* --------------------------------------------------------------------------
-   15a. LOCATION PICKER — CENTRE PIN
-   The pin is fixed to the map's centre, so these overlays must never eat
-   pointer events: dragging the map is the only way to move the pin.
+   15b. PUBLIC LEGAL PAGES (privacy policy, terms)
    -------------------------------------------------------------------------- */
-.location-picker__map {
-  position: relative;
+.legal-doc {
+  max-width: 760px;
+  padding: 2.5rem 1.25rem 4rem;
+  line-height: 1.7;
 }
 
-.location-picker__pin {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -100%);
-  z-index: 500;
-  pointer-events: none;
+.legal-doc h1 {
+  font-size: 2rem;
+  font-weight: 800;
+  margin-bottom: 0.4rem;
+}
+
+.legal-updated {
+  color: var(--text-2);
+  font-size: 0.8rem;
+  margin-bottom: 1.25rem;
+}
+
+.legal-intro {
+  color: var(--text-2);
+  margin-bottom: 1.75rem;
+}
+
+.legal-section {
+  margin-bottom: 1.5rem;
+}
+
+.legal-section h2 {
+  font-size: 1.1rem;
+  font-weight: 700;
+  margin-bottom: 0.5rem;
+}
+
+.legal-section p,
+.legal-section li {
+  color: var(--text-2);
+  font-size: 0.95rem;
+}
+
+.legal-section ul {
+  padding-left: 1.25rem;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.35));
+  gap: 0.5rem;
 }
 
-.location-picker__pin-head {
-  width: 26px;
-  height: 26px;
-  border-radius: 50% 50% 50% 0;
-  transform: rotate(-45deg);
-  background: var(--accent);
-  border: 3px solid #fff;
+.legal-doc a {
+  color: var(--accent);
 }
 
-.location-picker__pin-tip {
-  width: 2px;
-  height: 10px;
-  background: var(--accent);
-  margin-top: -2px;
+.legal-back {
+  display: inline-block;
+  margin-bottom: 1rem;
+  font-size: 0.8rem;
 }
 
-.location-picker__crosshair {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 8px;
-  height: 8px;
-  margin: -4px 0 0 -4px;
-  border-radius: 50%;
-  background: rgba(37, 99, 235, 0.55);
-  z-index: 499;
-  pointer-events: none;
-}
-
-.location-picker__meta [id$="-accuracy"] {
+.legal-footer-links {
+  margin-top: 2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  display: flex;
+  gap: 0.5rem;
+  font-size: 0.8rem;
   color: var(--text-2);
+}
+
+.auth-legal {
+  margin-top: 1.5rem;
+  text-align: center;
   font-size: 0.75rem;
+  color: var(--text-2);
+}
+
+.auth-legal a {
+  color: var(--accent);
 }
 
 /* --------------------------------------------------------------------------

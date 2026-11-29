@@ -60,6 +60,13 @@ app.use(cors({
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'client')));
 
+// The legal pages are hash routes in the SPA, but Google's OAuth consent screen
+// and the Play Store want a plain URL that resolves without JavaScript routing.
+// Serving index.html here lets /privacy and /terms work as real paths.
+app.get(['/privacy', '/terms'], (req, res) => {
+  res.sendFile(path.join(__dirname, 'client', 'index.html'));
+});
+
 // ----------------------------------------------------------------------------
 // API Routes:
 // ----------------------------------------------------------------------------
