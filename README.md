@@ -69,23 +69,112 @@ When reading the code and schema, you will encounter these specific terms:
 ## 4. System Architecture & End-to-End Workflow
 
 ```mermaid
-flowchart TD
-    subgraph Users & Profiles
-        U[USERS] -->|1:N| UR[USER_ROLES]
-        U -->|1:N| R[RESTAURANTS]
-        U -->|1:N| S[SUPPLIERS]
-    end
+erDiagram
+    users ||--o{ user_roles : has
+    users ||--o{ refresh_tokens : maintains
+    users ||--o{ password_reset_tokens : requests
+    users ||--o{ restaurants : owns
+    users ||--o{ suppliers : manages
 
-    subgraph Catalogue
-        S -->|1:N| SC[SUPPLIER_CATALOGUE]
-        P[PRODUCTS] -->|1:N| SC
-    end
+    suppliers ||--o{ supplier_catalogue : lists
+    products ||--o{ supplier_catalogue : included_in
 
-    subgraph Aggregation Engine
-        SC -->|1:N| BP[BUYING_POOLS]
-        R -->|1:N| MO[MICRO_ORDERS]
-        BP -->|1:N| MO
-    end
+    supplier_catalogue ||--o{ buying_pools : generates
+    buying_pools ||--o{ micro_orders : contains
+    restaurants ||--o{ micro_orders : places
+
+    users {
+        char(36) user_id PK
+        varchar(50) username UK
+        varchar(100) email UK
+        varchar(255) password_hash
+        timestamp created_at
+    }
+
+    user_roles {
+        char(36) user_id PK,FK
+        string role_name PK
+    }
+
+    refresh_tokens {
+        char(36) token_id PK
+        char(36) user_id FK
+        char(36) family_id
+        string token_hash UK
+        timestamp expires_at
+        boolean revoked
+        timestamp revoked_at
+        string revoked_reason
+        timestamp created_at
+    }
+
+    password_reset_tokens {
+        char(36) token_id PK
+        char(36) user_id FK
+        string token_hash UK
+        timestamp expires_at
+        timestamp used_at
+        timestamp created_at
+    }
+
+    restaurants {
+        char(36) restaurant_id PK
+        char(36) owner_id FK
+        string business_name
+        POINT location_coord
+        decimal wallet_balance
+        text address_text
+    }
+
+    suppliers {
+        char(36) supplier_id PK
+        char(36) user_id FK
+        string company_name
+        string contact_email UK
+        string upi_id
+        POINT warehouse_coord
+    }
+
+    products {
+        char(36) product_id PK
+        string product_name
+        string unit_of_measure
+        string category
+    }
+
+    supplier_catalogue {
+        char(36) catalogue_id PK
+        char(36) supplier_id FK
+        char(36) product_id FK
+        decimal price_per_unit
+        decimal min_order_qty
+    }
+
+    buying_pools {
+        char(36) pool_id PK
+        char(36) catalogue_id FK
+        POINT geographic_zone
+        string status
+        decimal current_qty
+        decimal target_moq
+        decimal unit_price
+        timestamp expiration_time
+    }
+
+    micro_orders {
+        char(36) order_id PK
+        char(36) pool_id FK
+        char(36) restaurant_id FK
+        decimal requested_qty
+        decimal pledged_amount
+        string payment_status
+        string payment_reference UK
+        string delivery_status
+        timestamp created_at
+        timestamp paid_at
+        timestamp dispatched_at
+        timestamp received_at
+    }
 ```
 
 ### Complete Operational Lifecycle:
