@@ -9,6 +9,7 @@
 // "ACTIVE", "FULFILLED", "EXPIRED" or "CANCELLED" mean.
 // ============================================================================
 
+const { Prisma } = require('@prisma/client');
 const { AppError } = require('../middleware/errorHandler');
 
 /** Final status list (Decision 7 in docs/DECISIONS.md). */
@@ -100,16 +101,19 @@ async function expireStalePools(prisma, now, { force = false } = {}) {
   }
 
   const runSweep = async () => {
-    // A pool that closed short of its MOQ still fulfils when the supplier set a
-    // lower acceptance floor (minimum_at_close); otherwise it expires. The
-    // cutoff comes from the database clock so the sweep and the stored
-    // TIMESTAMP values are read in the same time zone.
+    // Compare expiration_time against the cutoff in epoch-second space so the
+    // result is independent of the MySQL session timezone (TIMESTAMP columns are
+    // read back as local wall-clock time, which a JS Date parameter would be
+    // reinterpreted in — breaking the <= comparison on some hosts).
+    const effectiveNowEpochSeconds = hasExplicitNow
+      ? Math.floor(effectiveNow.getTime() / 1000)
+      : Math.floor(Date.now() / 1000);
     const affected = hasExplicitNow
       ? await prisma.$executeRaw`
           UPDATE buying_pools
           SET status = CASE WHEN current_qty >= COALESCE(minimum_at_close, target_moq)
                             THEN 'FULFILLED' ELSE 'EXPIRED' END
-          WHERE status = 'ACTIVE' AND expiration_time <= ${effectiveNow}
+          WHERE status = 'ACTIVE' AND UNIX_TIMESTAMP(expiration_time) <= ${effectiveNowEpochSeconds}
         `
       : await prisma.$executeRaw`
           UPDATE buying_pools
@@ -117,6 +121,26 @@ async function expireStalePools(prisma, now, { force = false } = {}) {
                             THEN 'FULFILLED' ELSE 'EXPIRED' END
           WHERE status = 'ACTIVE' AND expiration_time <= NOW()
         `;
+    if (Number(affected) > 0) {
+      const expiredIds = hasExplicitNow
+        ? await prisma.$queryRaw`
+            SELECT pool_id FROM buying_pools
+            WHERE status = 'EXPIRED' AND UNIX_TIMESTAMP(expiration_time) <= ${effectiveNowEpochSeconds}
+          `
+        : await prisma.$queryRaw`
+            SELECT pool_id FROM buying_pools
+            WHERE status = 'EXPIRED' AND expiration_time <= NOW()
+          `;
+      if (expiredIds.length > 0) {
+        const ids = expiredIds.map((r) => r.pool_id);
+        await prisma.$executeRaw`
+          UPDATE micro_orders
+          SET fulfillment_state = 'POOL_EXPIRED'
+          WHERE pool_id IN (${Prisma.join(ids)})
+            AND fulfillment_state = 'PENDING_PLEDGE'
+        `;
+      }
+    }
     if (!bypassThrottle) {
       lastSweepAtMs = Date.now();
     }

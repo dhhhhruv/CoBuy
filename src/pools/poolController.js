@@ -413,6 +413,17 @@ async function cancelPool(req, res, next) {
     const changed = await prisma.$executeRaw`UPDATE buying_pools SET status = 'CANCELLED'
       WHERE pool_id = ${id} AND status = 'ACTIVE' AND expiration_time > CURRENT_TIMESTAMP`;
     if (!changed) throw new AppError('Pool has already closed.', 409, 'INVALID_POOL_STATUS');
+
+    // Mark every buyer's pledge in this pool as explicitly dead so they see a
+    // clear closure (POOL_CANCELLED) instead of a silent PENDING that will never
+    // be fulfilled. Payment/delivery will still refuse via POOL_NOT_FULFILLED,
+    // but the order now carries a human-readable fulfillment state.
+    await prisma.$executeRaw`
+      UPDATE micro_orders
+      SET fulfillment_state = 'POOL_CANCELLED'
+      WHERE pool_id = ${id} AND fulfillment_state = 'PENDING_PLEDGE'
+    `;
+
     const updated = await prisma.buying_pools.findUnique({ where: { pool_id: id }, include: POOL_INCLUDE });
 
     await attachExpirationEpochs([updated]);

@@ -200,7 +200,7 @@ async function placeOrder(req, res, next) {
 
     // 4. Fetch Pool and verify 5km distance and ACTIVE status
     const poolCheck = await prisma.$queryRaw`
-      SELECT 
+      SELECT
         p.pool_id,
         p.status,
         p.current_qty,
@@ -349,6 +349,7 @@ async function placeOrder(req, res, next) {
       timestamp: new Date().toISOString()
     });
   } catch (err) {
+
     // A concurrent duplicate can slip past the pre-check; the DB unique key is
     // the final arbiter, so translate it into the contract's 409 code.
     if (err && err.code === 'P2002') {
@@ -427,6 +428,7 @@ async function getMyOrders(req, res, next) {
         dispatchedAt: o.dispatched_at || null,
         receivedAt: o.received_at || null,
         poolStatus: o.buying_pools?.status,
+        fulfillmentState: o.fulfillment_state || 'PENDING_PLEDGE',
         poolCurrentQty: Number(o.buying_pools?.current_qty || 0),
         poolTargetMoq: Number(o.buying_pools?.target_moq || 0),
         poolExpirationTime: o.buying_pools?.expiration_time || null,
@@ -435,7 +437,28 @@ async function getMyOrders(req, res, next) {
         paymentMode: o.payment_mode || (o.payment_status !== 'PENDING' ? 'LIVE' : collectionMode()),
         supplierContactEmail: cat?.suppliers?.contact_email,
         supplierContactPhone: cat?.suppliers?.contact_phone,
-        createdAt: o.created_at
+        createdAt: o.created_at,
+        // Buyer-facing closure hint (Option 1): when the pool is terminal and not
+        // fulfilled, surface an explicit reason and a pre-fillable redirect so the
+        // buyer does not have to re-enter their demand from scratch.
+        ...(o.buying_pools?.status !== 'ACTIVE' && o.buying_pools?.status !== 'FULFILLED'
+          ? {
+              poolClosedReason: o.buying_pools?.status === 'CANCELLED'
+                ? 'Pool was withdrawn before fulfilment.'
+                : 'Pool closed before reaching its minimum and expired.',
+              redirect: o.buying_pools?.supplier_catalogue
+                ? {
+                    product: {
+                      productId: o.buying_pools.supplier_catalogue.products.product_id,
+                      productName: o.buying_pools.supplier_catalogue.products.product_name,
+                      unitOfMeasure: o.buying_pools.supplier_catalogue.products.unit_of_measure
+                    },
+                    supplierId: o.buying_pools.supplier_catalogue.supplier_id,
+                    suggestedRadiusMeters: 5000
+                  }
+                : undefined
+            }
+          : {})
       };
     });
 
