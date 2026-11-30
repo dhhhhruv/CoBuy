@@ -20,6 +20,8 @@ const { readString, readIdentifier } = require('../middleware/security');
 
 const DEFAULT_DURATION_DAYS = 7;
 const MAX_DURATION_DAYS = 90;
+// Hard ceiling for a single list response, whatever the caller asks for.
+const MAX_LIST_LIMIT = 100;
 
 function formatPoolRow(row) {
   const currentQty = Number(row.current_qty);
@@ -243,14 +245,16 @@ async function listPools(req, res, next) {
       where.supplier_catalogue = { supplier_id: supplierIdParam };
     }
 
+    // Pagination is clamped, not merely validated: a bot looping
+    // ?limit=999999 must not be able to dump the table on every iteration.
     const limitRaw = req.query.limit;
-    let take = 200;
+    let take = MAX_LIST_LIMIT;
     if (limitRaw !== undefined && String(limitRaw).trim() !== '') {
       const parsedLimit = Number(limitRaw);
-      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
-        throw new AppError('limit must be an integer between 1 and 200', 400, 'VALIDATION_ERROR');
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1) {
+        throw new AppError('limit must be a positive integer', 400, 'VALIDATION_ERROR');
       }
-      take = parsedLimit;
+      take = Math.min(parsedLimit, MAX_LIST_LIMIT);
     }
 
     const pools = await prisma.buying_pools.findMany({

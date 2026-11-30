@@ -50,7 +50,7 @@ function errorHandler(err, req, res, next) {
   if (err.type === 'entity.too.large' || err.status === 413) {
     return res.status(413).json({
       success: false,
-      error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large (limit 100 kb).' },
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large (limit 50 kb).' },
       timestamp
     });
   }

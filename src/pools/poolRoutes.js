@@ -9,6 +9,7 @@ const poolController = require('./poolController');
 const discoveryController = require('./discoveryController');
 const { authenticate, requireRole, optionalAuthenticate } = require('../auth/authMiddleware');
 const { validatePathIds } = require('../middleware/security');
+const { burstGuard } = require('../middleware/rateLimiters');
 
 const router = express.Router();
 
@@ -38,13 +39,13 @@ router.get('/nearby', optionalAuthenticate, (req, res, next) => {
  * POST /api/pools
  * Supplier-only pool creation from one of the company's catalogue offers.
  */
-router.post('/', authenticate, requireRole(['supplier']), poolController.createPool);
+router.post('/', authenticate, requireRole(['supplier']), burstGuard(), poolController.createPool);
 
 /**
  * POST /api/pools/:id/cancel
  * Supplier-only withdrawal of an ACTIVE pool.
  */
-router.post('/:id/cancel', authenticate, requireRole(['supplier']), validatePathIds('id'), poolController.cancelPool);
+router.post('/:id/cancel', authenticate, requireRole(['supplier']), validatePathIds('id'), burstGuard(), poolController.cancelPool);
 
 /**
  * GET /api/pools

@@ -7,7 +7,6 @@
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
 const dotenv = require('dotenv');
 const path = require('path');
 const { testConnection } = require('./db/connection');
@@ -21,6 +20,12 @@ const poolRoutes = require('./pools/poolRoutes');
 const orderRoutes = require('./orders/orderRoutes');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 const { rejectUnsafePayloads, noStoreApiResponses } = require('./middleware/security');
+const {
+  apiLimiter,
+  authLimiter,
+  writeRateLimiter,
+  apiSlowDown
+} = require('./middleware/rateLimiters');
 
 // Load environment configuration
 dotenv.config();
@@ -33,9 +38,18 @@ const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 // Express advertises itself in every response by default; no reason to.
 app.disable('x-powered-by');
 
-// Behind a reverse proxy or load balancer, set TRUST_PROXY=1 so req.ip - and the
-// auth rate limiters keyed on it - see the real client instead of the proxy.
-if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
+// Rate limiters key on req.ip. Behind Nginx/a load balancer every request would
+// otherwise arrive from the proxy's address, so one attacker's flood would
+// throttle every user at once. Trusting exactly one hop makes Express read the
+// address the proxy appended in X-Forwarded-For instead of the socket peer.
+// Set TRUST_PROXY=0 to disable when the process is exposed directly.
+const trustProxySetting = process.env.TRUST_PROXY;
+if (trustProxySetting === '0' || trustProxySetting === 'false') {
+  app.set('trust proxy', false);
+} else {
+  const hops = Number(trustProxySetting);
+  app.set('trust proxy', Number.isFinite(hops) && hops > 0 ? hops : 1);
+}
 
 // ----------------------------------------------------------------------------
 // Middleware Explanation (Viva Notes):
@@ -109,9 +123,12 @@ app.use(helmet({
   referrerPolicy: { policy: 'no-referrer' }
 }));
 
-// 100 kb is far above any real payload (the largest is a pool creation) and
-// below anything that could be used to exhaust memory.
-app.use(express.json({ limit: '100kb' }));
+// Strict body limits: the largest real payload is a pool creation (well under
+// 10 kb), so 50 kb blocks memory-exhaustion floods long before a controller
+// runs. Both parsers are capped - a form-encoded loop must not bypass the JSON
+// limit.
+app.use(express.json({ limit: '50kb' }));
+app.use(express.urlencoded({ extended: true, limit: '50kb' }));
 
 // Rejects operator-shaped payloads ({"$ne":null}), nested objects and array
 // parameter pollution before any controller or query sees them.
@@ -127,38 +144,25 @@ app.get(['/privacy', '/terms', '/account-deletion'], (req, res) => {
 });
 
 // ----------------------------------------------------------------------------
-// Global API Rate Limiter:
-// Protects all /api/* endpoints (discovery, orders, catalogue, profiles) from
-// automated scraping and bot floods. Auth routes still enforce stricter
-// per-endpoint credential limits on top of this.
+// Anti-flooding stack (see middleware/rateLimiters.js):
+//   apiSlowDown     - after 60 requests/min an IP waits +250ms per request
+//                     (up to 3s), so tight shell loops stall themselves.
+//   apiLimiter      - hard 429 ceiling for /api/*, standard RateLimit-* headers.
+//   writeRateLimiter- tighter per-user burst limit for POST/PUT/PATCH/DELETE,
+//                     so a script spamming POST /api/orders is throttled.
 // ----------------------------------------------------------------------------
-const apiRateLimitOverride = Number(process.env.API_RATE_LIMIT_MAX);
-const apiRateLimitMax = Number.isFinite(apiRateLimitOverride) && apiRateLimitOverride > 0
-  ? apiRateLimitOverride
-  : (IS_PRODUCTION ? 200 : 1000);
-
-const apiLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  limit: apiRateLimitMax,
-  standardHeaders: 'draft-7',
-  legacyHeaders: false,
-  handler: (req, res) => res.status(429).json({
-    success: false,
-    error: {
-      code: 'RATE_LIMITED',
-      message: 'Too many requests. Please slow down and try again shortly.'
-    },
-    timestamp: new Date().toISOString()
-  })
-});
+app.use('/api', noStoreApiResponses);
+app.use('/api', apiSlowDown);
+app.use('/api', apiLimiter);
+app.use('/api', writeRateLimiter);
 
 // ----------------------------------------------------------------------------
 // API Routes:
 // ----------------------------------------------------------------------------
-app.use('/api', noStoreApiResponses);
-app.use('/api', apiLimiter);
 app.use('/api/reviews', require('./profiles/reviews'));
-app.use('/api/users', authRoutes);
+// The auth router lives under /api/users; everything except GET /me and the
+// OAuth callback counts against the strict credential budget (15 / 15 min).
+app.use('/api/users', authLimiter, authRoutes);
 app.use('/api/restaurants', restaurantRoutes);
 app.use('/api/suppliers', supplierRoutes);
 app.use('/api/products', productRoutes);
@@ -205,6 +209,13 @@ if (require.main === module) {
     console.log(`[CoBuy Backend] Server is running on http://localhost:${PORT}`);
     console.log(`[CoBuy Backend] Health check available at http://localhost:${PORT}/health`);
   });
+
+  // Slow-loris and hanging-connection guards. Without these, a client that
+  // opens sockets and dribbles headers (or never finishes a body) holds a
+  // connection and a worker slot indefinitely.
+  server.headersTimeout = 15000;   // must exceed keepAliveTimeout
+  server.requestTimeout = 30000;   // whole request, headers included
+  server.keepAliveTimeout = 5000;  // reuse window for idle keep-alive sockets
 
   const shutdown = (signal) => {
     console.log(`[CoBuy Backend] ${signal} received; closing HTTP server...`);

@@ -30,6 +30,9 @@ const INCLUDE_RELATIONS = {
   suppliers: { select: { company_name: true } }
 };
 
+// Hard ceiling for a single list response, whatever the caller asks for.
+const MAX_LIST_LIMIT = 100;
+
 /**
  * Resolves the SUPPLIER row owned by the logged-in user (Decision 2.1).
  * Prevents a supplier from reading or editing another company's offers.
@@ -65,13 +68,14 @@ async function listCatalogue(req, res, next) {
   try {
     const { supplierId, productId, limit } = req.query;
 
-    let take = 200;
+    // Clamped ceiling so ?limit=999999 cannot be looped to dump the table.
+    let take = MAX_LIST_LIMIT;
     if (limit !== undefined && String(limit).trim() !== '') {
       const parsedLimit = Number(limit);
-      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
-        throw new AppError('limit must be an integer between 1 and 200', 400, 'VALIDATION_ERROR');
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1) {
+        throw new AppError('limit must be a positive integer', 400, 'VALIDATION_ERROR');
       }
-      take = parsedLimit;
+      take = Math.min(parsedLimit, MAX_LIST_LIMIT);
     }
 
     const where = { retired_at: null };

@@ -7,6 +7,7 @@
 const express = require('express');
 const { authenticate, requireRole } = require('../auth/authMiddleware');
 const { validatePathIds } = require('../middleware/security');
+const { burstGuard } = require('../middleware/rateLimiters');
 const {
   placeOrder,
   editQuantity,
@@ -20,8 +21,10 @@ const {
 
 const router = express.Router();
 
-// POST /api/orders — Place atomic micro-order (restaurant owners only)
-router.post('/', authenticate, requireRole(['restaurant_owner']), placeOrder);
+// POST /api/orders — Place atomic micro-order (restaurant owners only).
+// burstGuard rejects the same payload twice inside a 2s cooldown, so a retry
+// loop or double-click cannot race two transactions at the pool row.
+router.post('/', authenticate, requireRole(['restaurant_owner']), burstGuard(), placeOrder);
 
 // GET /api/orders/my — Restaurant owner's micro-order history
 router.get('/my', authenticate, requireRole(['restaurant_owner']), getMyOrders);
